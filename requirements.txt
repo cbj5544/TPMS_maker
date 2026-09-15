@@ -1,0 +1,9 @@
+numpy
+pandas
+scipy
+scikit-image
+trimesh
+openpyxl
+
+# Optional: enables face-count decimation and additional mesh cleanup.
+# open3d

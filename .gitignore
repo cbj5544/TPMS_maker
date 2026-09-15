@@ -1,0 +1,47 @@
+# Python environments and bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+.env
+.env.*
+
+# Python/test/tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated TPMS meshes and result workbooks
+*.stl
+*.obj
+*.ply
+*.off
+*.mesh
+* result.xlsx
+.*.tmp.xlsx
+
+# General build, output, cache, log, and temporary files
+build/
+dist/
+output/
+outputs/
+results/
+cache/
+tmp/
+temp/
+*.log
+batch_log_*.txt
+*.tmp
+*.temp
+~$*
+
+# IDE and operating-system settings
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

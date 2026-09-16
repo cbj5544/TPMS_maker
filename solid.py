@@ -9,6 +9,8 @@ import numpy as np
 from skimage import measure
 import trimesh
 from scipy import ndimage as ndi
+from output_columns import ALL_RESULT_COLUMNS, input_result_values, resolve_result_path, selected_result_columns
+from tpms_defaults import COMMON_DEFAULTS, build_stl_output, parse_bool
 
 # ---------------------------
 # TPMS implicit functions (F=0 minimal surface)
@@ -81,7 +83,7 @@ def resolve_stl_path(value: str) -> Path:
     elif out_path.suffix.lower() != ".stl":
         raise ValueError(f"Output must be an .stl file: {out_path}")
     if not out_path.is_absolute():
-        out_path = Path.cwd() / out_path
+        out_path = Path(__file__).resolve().parent / out_path
     return out_path.resolve()
 
 
@@ -447,10 +449,12 @@ def append_solid_result_excel(
     tpms_area, tpms_volume, original_volume, specific_surface_area,
     watertight=None, is_volume=None,
 ):
-    # 결과 파일은 실행 위치(CWD)가 아니라 항상 스크립트 폴더에 저장
-    result_path = Path(__file__).resolve().parent / "Solid result.xlsx"
+    result_path = resolve_result_path(args.result_out)
+    result_path.parent.mkdir(parents=True, exist_ok=True)
 
     row = {
+        **input_result_values(args, "solid"),
+        "type": "solid",
         "tpms": args.tpms,
         "cell_mm": args.cell,
         "nx": args.nx,
@@ -468,7 +472,7 @@ def append_solid_result_excel(
         "plate_bottom_overlap_mm": args.plate_bottom_overlap,
         "faces_target": args.faces,
         "smooth_iters": args.smooth,
-        "output_stl": str(out_path),
+        "output_stl": None if out_path is None else str(out_path),
         "tpms_area": tpms_area,
         "tpms_volume": tpms_volume,
         "original_volume": original_volume,
@@ -479,10 +483,16 @@ def append_solid_result_excel(
         "is_volume": is_volume,
     }
 
-    df_new = pd.DataFrame([row])
+    selected_columns = selected_result_columns(ALL_RESULT_COLUMNS)
+    if not selected_columns:
+        raise ValueError("No output columns are selected in output_columns.json")
+    df_new = pd.DataFrame(
+        [{column: row.get(column) for column in selected_columns}],
+        columns=selected_columns,
+    )
 
     if result_path.exists():
-        df_old = pd.read_excel(result_path)
+        df_old = pd.read_excel(result_path).reindex(columns=selected_columns)
         df_all = pd.concat([df_old, df_new], ignore_index=True)
     else:
         df_all = df_new
@@ -499,29 +509,37 @@ def append_solid_result_excel(
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tpms", choices=TPMS_FUNCS.keys(), default="g")
-    ap.add_argument("--cell", type=float, default=5, help="unit cell size (mm)")
-    ap.add_argument("--nx", type=int, default=1)
-    ap.add_argument("--ny", type=int, default=1)
-    ap.add_argument("--nz", type=int, default=1)
-    ap.add_argument("--res", type=int, default=128, help="samples per cell edge (80~120 recommended)")
+    ap.add_argument("--tpms", choices=TPMS_FUNCS.keys(), default=COMMON_DEFAULTS["tpms"])
+    ap.add_argument("--cell", type=float, default=COMMON_DEFAULTS["cell"], help="unit cell size (mm)")
+    ap.add_argument("--nx", type=int, default=COMMON_DEFAULTS["nx"])
+    ap.add_argument("--ny", type=int, default=COMMON_DEFAULTS["ny"])
+    ap.add_argument("--nz", type=int, default=COMMON_DEFAULTS["nz"])
+    ap.add_argument("--res", type=int, default=COMMON_DEFAULTS["res"], help="samples per cell edge (80~120 recommended)")
 
-    ap.add_argument("--rd", type=float, default=0.4, help="target relative density (0~1) for SOLID/domain (CORE only)")
+    ap.add_argument("--rd", type=float, default=COMMON_DEFAULTS["rd"], help="target relative density (0~1) for SOLID/domain (CORE only)")
     ap.add_argument("--side", choices=["pos", "neg"], default="neg", help="solid side: pos=(F>=level), neg=(F<level)")
-    ap.add_argument("--level", type=float, default=None, help="(optional) override level; if omitted, solve level from RD")
+    ap.add_argument("--level", type=float, default=COMMON_DEFAULTS["level"], help="(optional) override level; if omitted, solve level from RD")
 
-    ap.add_argument("--pad", type=int, default=3, help="padding voxels for watertight robustness (0~5)")
-    ap.add_argument("--smooth", type=int, default=0, help="laplacian smoothing iterations (0~5 recommended)")
-    ap.add_argument("--faces", type=int, default=150000, help="target face count (decimation), e.g., 300000")
-    ap.add_argument("--out", type=str, default=None,
-                    help="output STL path; omit to auto-generate from parameters")
-    ap.add_argument("--margin", type=float, default=0.0, help="geometric margin (mm) added on each side before meshing")
+    ap.add_argument("--pad", type=int, default=COMMON_DEFAULTS["pad"], help="padding voxels for watertight robustness (0~5)")
+    ap.add_argument("--smooth", type=int, default=COMMON_DEFAULTS["smooth"], help="laplacian smoothing iterations (0~5 recommended)")
+    ap.add_argument("--faces", type=int, default=COMMON_DEFAULTS["faces"], help="target face count (decimation), e.g., 150000")
+    ap.add_argument("--out", type=str, default=COMMON_DEFAULTS["out"],
+                    help="legacy full STL path")
+    ap.add_argument("--stl_save", type=parse_bool, default=COMMON_DEFAULTS["stl_save"],
+                    help="save STL file (on/off)")
+    ap.add_argument("--stl_name", type=str, default=COMMON_DEFAULTS["stl_name"],
+                    help="output STL file name; omit to auto-generate")
+    ap.add_argument("--stl_path", type=str, default=COMMON_DEFAULTS["stl_path"],
+                    help="directory for the output STL")
+    ap.add_argument("--result_out", type=str, default=COMMON_DEFAULTS["result_out"],
+                    help="combined Sheet/Solid result Excel path")
+    ap.add_argument("--margin", type=float, default=COMMON_DEFAULTS["margin"], help="geometric margin (mm) added on each side before meshing")
 
-    ap.add_argument("--plate_top", type=float, default=0.0, help="TOP plate thickness (mm)")
-    ap.add_argument("--plate_top_overlap", type=float, default=0.0, help="TOP overlap into TPMS (mm)")
-    ap.add_argument("--plate_bottom", type=float, default=0.0, help="BOTTOM plate thickness (mm)")
-    ap.add_argument("--plate_bottom_overlap", type=float, default=0.0, help="BOTTOM overlap into TPMS (mm)")
-    ap.add_argument("--mc_sigma", type=float, default=0.7,
+    ap.add_argument("--plate_top", type=float, default=COMMON_DEFAULTS["plate_top"], help="TOP plate thickness (mm)")
+    ap.add_argument("--plate_top_overlap", type=float, default=COMMON_DEFAULTS["plate_top_overlap"], help="TOP overlap into TPMS (mm)")
+    ap.add_argument("--plate_bottom", type=float, default=COMMON_DEFAULTS["plate_bottom"], help="BOTTOM plate thickness (mm)")
+    ap.add_argument("--plate_bottom_overlap", type=float, default=COMMON_DEFAULTS["plate_bottom_overlap"], help="BOTTOM overlap into TPMS (mm)")
+    ap.add_argument("--mc_sigma", type=float, default=COMMON_DEFAULTS["mc_sigma"],
                     help="meshing 직전 필드 가우시안 스무딩 sigma (voxel 단위); non-manifold 방지. 0이면 비활성")
     ap.add_argument("--no-strict", action="store_true",
                     help="최종 메쉬가 watertight가 아니어도 실패(exit 2) 대신 저장하고 계속")
@@ -529,22 +547,28 @@ def main():
         "--keep_largest",
         type=int,
         choices=[0, 1],
-        default=0,
+        default=COMMON_DEFAULTS["keep_largest"],
         help="0: keep all components, 1: keep only the largest connected component."
     )
     
     args = ap.parse_args()
 
         
-    # auto filename (only when --out omitted)
+    # auto filename
     total_len = args.cell * args.nx
-    if args.out is None:
-        args.out = f"Solid{total_len:.1f}_{args.cell:.1f}_{args.rd:.1f}_{args.side}.stl"
+    out_path = None
+    if args.stl_save:
+        args.out = build_stl_output(
+            args.out, args.stl_name, args.stl_path,
+            f"Solid{total_len:.1f}_{args.cell:.1f}_{args.rd:.1f}_{args.side}.stl",
+        )
+        out_path = resolve_stl_path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        args.out = str(out_path)
+    else:
+        args.out = None
 
     validate_args(args)
-    out_path = resolve_stl_path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    args.out = str(out_path)
 
     n_cells = (args.nx, args.ny, args.nz)
 
@@ -701,12 +725,16 @@ def main():
     bbox_center = mesh_pp.bounds.mean(axis=0)
     mesh_pp.apply_translation(-bbox_center)
     
-    print("[About to save] ->", out_path)
+    if args.stl_save:
+        print("[About to save] ->", out_path)
+    else:
+        print("[STL skipped] stl_save=off")
 
     try:
-        mesh_pp.export(str(out_path), file_type="stl")
-        print("[Saved OK] ->", out_path)
-        print("[Exists after save] ->", out_path.exists())
+        if args.stl_save:
+            mesh_pp.export(str(out_path), file_type="stl")
+            print("[Saved OK] ->", out_path)
+            print("[Exists after save] ->", out_path.exists())
         
         tpms_area = mesh_pp.area
         tpms_volume = abs(mesh_pp.volume)

@@ -1,0 +1,10 @@
+{
+  "columns": [
+    "cell_mm",
+    "cell",
+    "rd",
+    "tpms_area",
+    "tpms_volume",
+    "specific_surface_area"
+  ]
+}

@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+from tpms_defaults import COMMON_DEFAULTS
 
 PY = sys.executable
 BASE = Path(__file__).resolve().parent
@@ -38,17 +39,21 @@ XLSX_PATH = BASE / "variable.xlsx"
 SHEET_SCRIPT = BASE / "sheet.py"
 SOLID_SCRIPT = BASE / "solid.py"
 
-COMMON_ARGS = {
+COMMON_ARG_COLUMNS = (
     "tpms", "cell", "nx", "ny", "nz", "res", "rd", "level", "pad",
-    "smooth", "faces", "out", "margin", "plate_top", "plate_top_overlap",
+    "smooth", "faces", "stl_save", "stl_name", "stl_path", "result_out", "margin", "plate_top", "plate_top_overlap",
     "plate_bottom", "plate_bottom_overlap", "mc_sigma", "no_strict",
     "keep_largest",
-}
+)
+COMMON_ARGS = set(COMMON_ARG_COLUMNS) | {"out"}
+SOLID_ONLY_COLUMNS = ("side",)
+CONTROL_COLUMN_ORDER = ("type",)
+INPUT_COLUMNS = COMMON_ARG_COLUMNS + SOLID_ONLY_COLUMNS + CONTROL_COLUMN_ORDER
 SUPPORTED_ARGS = {
     "sheet.py": COMMON_ARGS,
-    "solid.py": COMMON_ARGS | {"side"},
+    "solid.py": COMMON_ARGS | set(SOLID_ONLY_COLUMNS),
 }
-CONTROL_COLUMNS = {"type", "sheet_out", "solid_out"}
+CONTROL_COLUMNS = set(CONTROL_COLUMN_ORDER)
 KNOWN_COLUMNS = set().union(*SUPPORTED_ARGS.values()) | CONTROL_COLUMNS
 FLAG_ARGS = {"no_strict"}
 
@@ -77,17 +82,31 @@ def with_role_suffix(value: str, role: str) -> str:
 def prepare_row_for_script(row: pd.Series, script: Path, run_type: str) -> dict:
     data = row.to_dict()
     base_out = None if is_blank(data.get("out")) else str(data.get("out")).strip()
-    specific_key = "sheet_out" if script == SHEET_SCRIPT else "solid_out"
-    specific_out = None if is_blank(data.get(specific_key)) else str(data.get(specific_key)).strip()
-
-    if specific_out:
-        data["out"] = specific_out
-    elif run_type == "both" and base_out:
+    if run_type == "both" and base_out:
         role = "sheet" if script == SHEET_SCRIPT else "solid"
         data["out"] = with_role_suffix(base_out, role)
+    stl_name = None if is_blank(data.get("stl_name")) else str(data.get("stl_name")).strip()
+    if run_type == "both" and stl_name:
+        role = "sheet" if script == SHEET_SCRIPT else "solid"
+        data["stl_name"] = with_role_suffix(stl_name, role)
 
     supported = SUPPORTED_ARGS[script.name]
     return {key: value for key, value in data.items() if key in supported}
+
+
+def planned_output(row: dict) -> str | None:
+    stl_save = row.get("stl_save")
+    if not is_blank(stl_save) and not as_bool(stl_save):
+        return None
+    legacy_out = row.get("out")
+    if not is_blank(legacy_out):
+        return str(legacy_out).strip()
+    stl_name = row.get("stl_name")
+    if is_blank(stl_name):
+        return None
+    stl_path = row.get("stl_path")
+    directory = Path(COMMON_DEFAULTS["stl_path"] if is_blank(stl_path) else str(stl_path).strip())
+    return str(directory / str(stl_name).strip())
 
 
 def build_cmd(script: Path, row: dict) -> list[str]:
@@ -236,7 +255,7 @@ def main() -> None:
 
         for script in scripts:
             prepared = prepare_row_for_script(row, script, run_type)
-            out_value = prepared.get("out")
+            out_value = planned_output(prepared)
             if not is_blank(out_value):
                 out_path = resolved_output(str(out_value))
                 key = os.path.normcase(str(out_path))
@@ -275,7 +294,7 @@ def main() -> None:
             skipped_scripts = 0
 
             for script, prepared in script_plans:
-                out_value = prepared.get("out")
+                out_value = planned_output(prepared)
                 out_path = None if is_blank(out_value) else resolved_output(str(out_value))
 
                 if args.skip_existing and out_path is not None and out_path.exists():

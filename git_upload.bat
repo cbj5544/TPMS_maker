@@ -13,6 +13,10 @@ set /p "UPLOAD_CONFIRM=Upload these changes to GitHub? (Y/N): "
 if /i not "%UPLOAD_CONFIRM%"=="Y" goto :cancelled
 
 echo.
+set "UPLOAD_BRANCH="
+for /f "delims=" %%B in ('git symbolic-ref --quiet HEAD 2^>nul') do set "UPLOAD_BRANCH=%%B"
+if not "%UPLOAD_BRANCH%"=="refs/heads/main" goto :error_branch
+
 echo === Staging changes ===
 git add -A
 if errorlevel 1 goto :error_add
@@ -23,6 +27,7 @@ git diff --cached --name-status
 if errorlevel 1 goto :error_staged
 
 git diff --cached --quiet
+if errorlevel 2 goto :error_staged
 if not errorlevel 1 goto :no_commit
 
 set "COMMIT_MESSAGE="
@@ -31,7 +36,8 @@ if not defined COMMIT_MESSAGE set "COMMIT_MESSAGE=Update project"
 
 echo.
 echo === Creating commit ===
-git commit -m "%COMMIT_MESSAGE%"
+setlocal EnableDelayedExpansion
+git commit -m "!COMMIT_MESSAGE!"
 if errorlevel 1 goto :error_commit
 goto :pull
 
@@ -62,6 +68,10 @@ exit /b 0
 echo Upload cancelled.
 pause
 exit /b 0
+
+:error_branch
+echo [ERROR] Switch to main before uploading.
+goto :failed
 
 :error_root
 echo [ERROR] Could not open the project folder.

@@ -12,7 +12,7 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-`run_batch.bat`은 이름이 `tpms`인 Conda 환경을 사용합니다. 배치파일을 그대로 사용하려면 다음처럼 준비합니다.
+`run_batch.bat`은 프로젝트의 `.venv`를 우선 사용합니다. `.venv`가 없으면 이름이 `tpms`인 Conda 환경을 사용합니다. Conda를 사용하려면 다음처럼 준비합니다.
 
 ```bat
 conda create -n tpms python=3.11

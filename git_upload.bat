@@ -3,6 +3,19 @@ setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0" || goto :error_root
 
+where git >nul 2>&1
+if errorlevel 1 goto :error_git_missing
+
+git rev-parse --is-inside-work-tree >nul 2>&1
+if errorlevel 1 goto :error_not_repository
+
+git remote get-url origin >nul 2>&1
+if errorlevel 1 goto :error_no_origin
+
+set "CURRENT_BRANCH="
+for /f "delims=" %%B in ('git symbolic-ref --quiet --short HEAD 2^>nul') do set "CURRENT_BRANCH=%%B"
+if /I not "%CURRENT_BRANCH%"=="main" goto :error_wrong_branch
+
 echo === Current Git status ===
 git status
 if errorlevel 1 goto :error_status
@@ -75,6 +88,19 @@ goto :failed
 
 :error_root
 echo [ERROR] Could not open the project folder.
+goto :failed
+:error_git_missing
+echo [ERROR] Git is not installed or is not available in PATH.
+goto :failed
+:error_not_repository
+echo [ERROR] This file is not inside a Git repository.
+goto :failed
+:error_no_origin
+echo [ERROR] The origin remote is not configured.
+goto :failed
+:error_wrong_branch
+echo [ERROR] This script must be run on the main branch.
+echo Current branch: %CURRENT_BRANCH%
 goto :failed
 :error_status
 echo [ERROR] git status failed.

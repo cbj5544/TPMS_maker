@@ -3,6 +3,15 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 rem Run the download from a temporary copy because this file may be replaced.
 if /I "%~1"=="--download-worker" goto :worker
+chcp 65001 >nul
+echo.
+echo This will download GitHub main and replace local tracked files.
+choice /C YN /N /M "Continue with download? (Y/N): "
+if errorlevel 2 (
+    echo Download cancelled. No files were changed.
+    pause
+    exit /b 0
+)
 set "WORKER=%TEMP%\git-download-%RANDOM%-%RANDOM%.bat"
 copy /y "%~f0" "%WORKER%" >nul
 if errorlevel 1 exit /b 1

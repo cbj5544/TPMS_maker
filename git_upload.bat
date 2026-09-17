@@ -21,9 +21,8 @@ git status
 if errorlevel 1 goto :error_status
 
 echo.
-set "UPLOAD_CONFIRM="
-set /p "UPLOAD_CONFIRM=Upload these changes to GitHub? (Y/N): "
-if /i not "%UPLOAD_CONFIRM%"=="Y" goto :cancelled
+choice /C YN /N /M "Upload these changes to GitHub? (Y/N): "
+if errorlevel 2 goto :cancelled
 
 echo.
 set "UPLOAD_BRANCH="

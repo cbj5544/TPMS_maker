@@ -11,6 +11,12 @@ import trimesh
 from scipy import ndimage as ndi
 from output_columns import ALL_RESULT_COLUMNS, input_result_values, resolve_result_path, selected_result_columns
 from tpms_defaults import COMMON_DEFAULTS, build_stl_output, parse_bool
+from mesh_validation import (
+    export_validated_stl,
+    log_mesh_status,
+    postprocess_mesh as validated_postprocess_mesh,
+    repair_mesh_basic as conservative_repair_mesh_basic,
+)
 
 # ---------------------------
 # TPMS implicit functions (F=0 minimal surface)
@@ -444,6 +450,11 @@ def postprocess_mesh(mesh: trimesh.Trimesh, smooth_iters: int, target_faces: int
 
     return out
 
+# Use the shared policy while retaining the existing public function names.
+repair_mesh_basic = conservative_repair_mesh_basic
+postprocess_mesh = validated_postprocess_mesh
+
+
 def append_solid_result_excel(
     args, achieved_rd, level_value, out_path,
     tpms_area, tpms_volume, original_volume, specific_surface_area,
@@ -543,6 +554,8 @@ def main():
                     help="meshing 직전 필드 가우시안 스무딩 sigma (voxel 단위); non-manifold 방지. 0이면 비활성")
     ap.add_argument("--no-strict", action="store_true",
                     help="최종 메쉬가 watertight가 아니어도 실패(exit 2) 대신 저장하고 계속")
+    ap.add_argument("--debug-raw-exact", action="store_true",
+                    help="run the expensive exact self-intersection check on raw marching-cubes mesh")
     ap.add_argument(
         "--keep_largest",
         type=int,
@@ -615,8 +628,9 @@ def main():
 
     nz0 = int(sdf_tpms_mm.shape[2])
 
-    # z_start from the same make_grid(): z0 = -add*dx0 (mm)
-    z_start = -float(add) * float(dx0)
+    # make_grid() is centered at the origin and includes the margin on both sides.
+    Lz = float(args.cell) * float(args.nz)
+    z_start = -0.5 * Lz - float(add) * float(dx0)
 
     # original domain top (before +Z padding)
     z_top_mm = float(z_start + dz * nz0)
@@ -688,12 +702,18 @@ def main():
 
         pv = float(np.max(fld)) + 1.0
         m = mesh_levelset_padded(fld, level=0.0, spacing=spacing, pad=args.pad, pad_value=pv, step_size=1)
-        print(f"[Mesh:UNION] sigma={sigma_vox} eps={eps:.2e}  faces={len(m.faces):,}  "
-              f"watertight={m.is_watertight}  is_volume={m.is_volume}")
+        print(f"[Mesh:UNION] sigma={sigma_vox} eps={eps:.2e}")
+        raw_status = log_mesh_status(
+            "marching-cubes", m,
+            check_self_intersection=bool(args.debug_raw_exact),
+        )
         target_faces = None if args.faces == 0 else args.faces
-        mp = postprocess_mesh(m, args.smooth, target_faces, keep_largest=bool(args.keep_largest))
-        print(f"[Post] faces={len(mp.faces):,}  watertight={mp.is_watertight}  is_volume={mp.is_volume}")
-        return mp
+        mp = postprocess_mesh(
+            m, args.smooth, target_faces,
+            keep_largest=bool(args.keep_largest), input_status=raw_status,
+        )
+        post_status = log_mesh_status("postprocess-result", mp)
+        return mp, post_status
 
     # 실패 시 스무딩/eps를 키워 자동 재시도 (decimation이 드물게 manifold를 깨는 경우 대비)
     attempts = [
@@ -705,15 +725,15 @@ def main():
     for k, (sig, esc) in enumerate(attempts):
         if k > 0:
             print(f"[Retry {k}] watertight 실패 → sigma={sig}, eps_scale={esc}로 재시도")
-        mesh_pp = extract_and_post(sdf_union_mm, sig, esc)
-        if mesh_pp.is_watertight and mesh_pp.is_volume:
+        mesh_pp, final_status = extract_and_post(sdf_union_mm, sig, esc)
+        if final_status.valid:
             break
 
-    watertight_ok = bool(mesh_pp.is_watertight and mesh_pp.is_volume)
-    if not watertight_ok:
-        print("[ERROR] 재시도 후에도 메쉬가 watertight/volume이 아닙니다. "
-              "COMSOL Form solid가 실패합니다. --res 변경(예: 100, 128처럼 대칭 비정합 값) 후 재시도 권장.")
+    print("[Final validation] " + ("valid" if final_status.valid else "invalid"))
+    if not final_status.valid:
+        print("[ERROR] Mesh validation failed: " + "; ".join(final_status.reasons))
         if not args.no_strict:
+            print("[STRICT] Invalid STL will not be saved.")
             sys.exit(2)
     '''
     # Normalize Z so the lowest point sits on the build plate (Z=0)
@@ -732,7 +752,9 @@ def main():
 
     try:
         if args.stl_save:
-            mesh_pp.export(str(out_path), file_type="stl")
+            mesh_pp, saved_status = export_validated_stl(
+                mesh_pp, out_path, strict=not args.no_strict
+            )
             print("[Saved OK] ->", out_path)
             print("[Exists after save] ->", out_path.exists())
         

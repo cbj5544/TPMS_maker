@@ -25,6 +25,8 @@ htmlcov/
 .*.tmp.xlsx
 
 # General build, output, cache, log, and temporary files
+work/
+*.tpms.json
 build/
 dist/
 output/

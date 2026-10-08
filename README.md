@@ -1,5 +1,88 @@
 # TPMS Maker
 
+## Desktop Studio
+
+Run `TPMS_Studio.bat`. The workspace starts empty; no calculation runs automatically.
+On a new PC, install Python 3.12 and run `setup_studio.bat` first.
+
+1. Choose a **Surface Type** and **Sheet** or **Strut** under **Design Settings**.
+2. Set cell size, cell counts, density and resolution.
+3. Click **Render** to inspect the shape, then **Generate Final** for export quality.
+4. Click **Export STL** or **Export Excel** to save the validated result.
+
+The numbered badges separate **01 Design Settings**, **02 3D Workspace** and **03 Results**.
+All Studio labels, messages, exported worksheet names and structure values use English.
+Older project files with `kind: solid` are loaded as `strut`; the existing calculation engine and legacy batch CLI remain compatible.
+
+### Controls
+
+- Wheel over a form field: scroll the form without changing its value, even when focused.
+- Drag in the 3D workspace: rotate. Wheel: zoom. Shift + drag: pan.
+- **Mesh Edges** and **Z Section** affect only the display, not the exported geometry.
+- **Show Advanced** exposes plates, overlap, margin, smoothing, target triangles and Strut region.
+- **Save Settings** / **Open Settings** use `.tpms.json`. Projects store settings, including the Custom formula, but not the mesh.
+- Changing settings disables export until the matching final mesh has been generated again.
+- **Cancel Job** stops the separate worker process. Progress shows elapsed time and stage, not an estimated percentage.
+
+### Custom implicit surfaces
+
+Select **Custom** and enter an expression for `F(x, y, z) = 0`:
+
+```text
+sin(x)*cos(y) + sin(y)*cos(z) + sin(z)*cos(x)
+```
+
+Coordinates are radians: each cell spans `2*pi` on every axis. Cell Size scales the physical dimensions in millimetres.
+Supported: `x`, `y`, `z`, `pi`, `e`, `+ - * / **`, `^` as a power alias, parentheses, and the single-argument functions `sin cos tan sqrt abs exp log`.
+An optional trailing `= 0` is accepted. Use explicit multiplication (`2*cos(x)`), not `2cos(x)`.
+Expressions are limited to 1,024 characters and numeric powers from -16 to 16.
+
+**Validate Formula** checks syntax and a small sample of the selected core domain. It reports undefined values, constant fields and absence of a sampled zero crossing.
+Generation repeats numeric checks on the actual mesh grid and performs the normal mesh validation. A sample check is not a guarantee of successful meshing at every resolution.
+A mismatch between sampled opposite unit-cell faces produces a periodicity warning. Custom expressions are not certified minimal surfaces.
+Only restricted mathematical AST nodes are interpreted; Python code, attribute access and imports are not supported.
+
+### Results and performance
+
+Density refers to core voxels. Mesh volume and area include plates and margins.
+The engines sample a fixed extra **3h per face**, where h = cell size / resolution. This internal overscan is separate from the user Margin and is never adjusted during a job. They extract the oversized TPMS, clip triangles at the six exact physical planes, then triangulate all planar caps. Plates are extended for this calculation and cropped to their requested final thickness. Final size is cell size × cell counts, plus user margins and plates. The viewer shows actual STL bounds to three decimal places; Excel includes `mesh_size_x_mm`, `mesh_size_y_mm` and `mesh_size_z_mm`.
+For axes spanning an integer number of cells, opposite caps use copied coordinates and triangle connectivity, including shared edges and corners. Periodic gradients and filtering prevent independent boundary artefacts. A Custom field is treated as periodic only when its actual sampled grid repeats; mismatched Custom contours are not forced into a different shape. Z periodicity is not certified when end plates are present. Arbitrary user margins can change the periodic span. The Results panel reports verified STL cap axes; these are surface checks, not a COMSOL volume-mesh guarantee.
+Laplacian smoothing pins cut-boundary vertices. Triangle reduction is skipped, with a message, because unconstrained decimation would change cut edges and periodic caps. STL export rechecks periodic node/triangle correspondence after float32 serialization before publishing the file.
+For Gyroid at 2.5 mm / 2×2×4 / density 20% / resolution 32, both Sheet and Strut STL bounds were verified as 5.000×5.000×10.000 mm. This boundary check does not imply 0.001 mm accuracy for the interior curved surface; that still depends on resolution and smoothing. Custom surfaces that do not reach every face can legitimately have smaller mesh bounds.
+Render uses at most 32 samples per cell and omits smoothing and triangle reduction.
+Render performs basic topology/volume checks and skips exact self-intersection checks; the result explicitly shows that intersections have not been checked and cannot be exported.
+Generate Final retains strict exact validation on the serialized STL before publishing it. Intermediate topology checks skip expensive self-intersection scans; the final STL is checked once (except an explicit CLI raw-debug check). The worker reuses that validation result. Stage durations are written in the job log.
+The final fixed-3h Gyroid Strut / 2.5 mm / 2×2×4 / density 20% / resolution 32 trial completed in 68.953 seconds, including 62.957 seconds for the final exact check. Render took 6.656 seconds. All three cap pairs had identical triangle connectivity and zero node mismatch after STL serialization. Timing is machine- and geometry-dependent.
+Exact validation enumerates intersection pairs once. For reported intersections involving an exact axis-aligned cap, a separating-plane/contact test can prove false positives disjoint without tolerances; other reported pairs are still rejected. In small full-validation trials, 12 of 13 settings passed; Diamond Sheet at resolution 16 / density 30% was rejected for four remaining intersection pairs. Low resolution is not guaranteed to produce a valid surface, and failed final meshes are not published. No overscan adjustment is performed on failure.
+The default resolution is 32. High resolution can take minutes for exact self-intersection checks.
+A 2×2×2 / resolution 64 trial was cancelled after more than three minutes; completion at that setting has not been verified.
+Grid limits are 24 million samples for final generation and 3 million for preview.
+Open3D validates watertightness, volume, self-intersections and other mesh properties before export.
+
+The GPU viewer uses Qt OpenGL with a persistent vertex buffer and a depth buffer.
+Camera, section and edge-display changes only update shader uniforms. They do not recalculate or alter the mesh.
+OpenGL 2.1+ is required. RTX 5060 Laptop GPU testing with 48,224 triangles measured about 1.5 ms median frame time; generation/validation time is separate.
+
+Results are held in a temporary directory until exit. Export needed files before closing.
+The legacy `TPMS_UI.bat` and `run_batch.bat` remain available; the Studio has no batch editing tab yet.
+
+### Development
+
+Run `.venv/Scripts/python.exe desktop.py`.
+Test with `.venv/Scripts/python.exe -m unittest discover -s tests -v`.
+
+- `studio/model.py`: settings and compatibility migration
+- `studio/formula.py`: restricted formula interpreter and preflight checks
+- `studio/controls.py`: form controls that forward wheel gestures to the form
+- `studio/worker.py`, `studio/jobs.py`: generation adapter and process lifecycle
+- `studio/window.py`, `studio/gpu_viewer.py`: desktop UI and GPU rendering
+- `domain_geometry.py`: fixed overscan, periodic field handling, plane clipping/capping and periodic STL checks
+
+The engine API remains `main(argv=None, result_callback=None)` for CLI compatibility.
+References: [Qt QProcess](https://doc.qt.io/qtforpython-6/PySide6/QtCore/QProcess.html), [QOpenGLWidget](https://doc.qt.io/qt-6/qopenglwidget.html).
+
+## 기존 Excel 일괄 생성
+
 `variable.xlsx`의 각 행을 읽어 Sheet 또는 Solid TPMS STL을 생성하는 도구입니다.
 생성 결과와 형상 지표는 `Sheet result.xlsx` 또는 `Solid result.xlsx`에 누적됩니다.
 

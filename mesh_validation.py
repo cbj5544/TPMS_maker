@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,36 @@ import trimesh
 
 
 _OPEN3D_WARNING_SHOWN = False
+
+
+def _separated_at_planar_cap(a, b):
+    """Prove separation when one triangle is exactly on an axis-aligned plane.
+
+    Open3D can report an intersection with almost collinear cap triangles.
+    If the other triangle lies wholly on one side, only its vertices/edge
+    exactly on the plane can intersect the cap. No tolerance discards contact.
+    All other cases remain subject to the original conservative result.
+    """
+    from shapely.geometry import Polygon, Point, LineString
+    for plane, other in ((a,b),(b,a)):
+        for axis in range(3):
+            value = plane[0,axis]
+            if not np.all(plane[:,axis] == value):
+                continue
+            distance = other[:,axis]-value
+            if not (np.all(distance>=0) or np.all(distance<=0)):
+                continue
+            contact = other[distance==0]
+            if not len(contact):
+                return True
+            if len(contact)==3:
+                continue
+            cols = [i for i in range(3) if i!=axis]
+            cap = Polygon(plane[:,cols])
+            touch = Point(contact[0,cols]) if len(contact)==1 else LineString(contact[:,cols])
+            if cap.is_valid and not cap.intersects(touch):
+                return True
+    return False
 
 
 def load_open3d_optional():
@@ -108,12 +139,13 @@ def inspect_mesh(
         non_manifold_vertices = len(bad_vertices)
         non_manifold = bool(non_manifold_edges or non_manifold_vertices)
         if check_self_intersection:
-            self_intersection = bool(o3m.is_self_intersecting())
-            intersection_pairs = (
-                len(np.asarray(o3m.get_self_intersecting_triangles()))
-                if self_intersection
-                else 0
-            )
+            pairs = np.asarray(o3m.get_self_intersecting_triangles(),dtype=int).reshape(-1,2)
+            triangles = np.asarray(mesh.triangles)
+            separated = sum(_separated_at_planar_cap(triangles[a],triangles[b]) for a,b in pairs)
+            intersection_pairs = len(pairs)-separated
+            self_intersection = intersection_pairs>0
+            if separated:
+                print(f"[Intersection precision] {separated} reported pairs proved disjoint at exact cap planes")
         else:
             self_intersection = None
             intersection_pairs = None
@@ -162,6 +194,7 @@ def log_mesh_status(
     mesh: trimesh.Trimesh,
     check_self_intersection: bool = True,
 ) -> MeshStatus:
+    started = time.perf_counter()
     status = inspect_mesh(
         mesh,
         check_self_intersection=check_self_intersection,
@@ -176,10 +209,10 @@ def log_mesh_status(
         f"non_manifold_vertices={status.non_manifold_vertices} "
         f"degenerate={status.degenerate_triangles} duplicate={status.duplicate_triangles} "
         f"self_intersection={status.self_intersection} intersection_pairs={pairs} "
-        f"valid={status.valid}"
+        f"valid={status.valid} seconds={time.perf_counter()-started:.3f}"
     )
     if not check_self_intersection:
-        print(f"[Mesh validity:{label}] self-intersection exact check skipped (fast raw validation)")
+        print(f"[Mesh validity:{label}] exact self-intersection check skipped (basic validation only)")
     if status.reasons:
         print(f"[Mesh invalid:{label}] " + "; ".join(status.reasons))
     return status
@@ -214,6 +247,7 @@ def repair_mesh_basic(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     except Exception as error:
         print(f"[Repair warning] {error}")
     out.remove_unreferenced_vertices()
+    out.metadata.update(mesh.metadata)
     if out.is_volume and out.volume < 0:
         out.invert()
     return out
@@ -248,17 +282,24 @@ def _at_stl_precision(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     )
 
 
-def _finish_candidate(mesh, smooth_iters: int, keep_largest: bool, label: str):
+def _finish_candidate(mesh, smooth_iters: int, keep_largest: bool, label: str, check_self_intersection=True):
     repaired = repair_mesh_basic(mesh)
-    repaired_status = log_mesh_status(f"{label}/repair", repaired)
+    repaired_status = log_mesh_status(f"{label}/repair", repaired, check_self_intersection=check_self_intersection)
     if not repaired_status.valid:
         return repaired, repaired_status
 
     if smooth_iters and smooth_iters > 0:
-        smoothed = repaired.smoothed(filter="laplacian", iterations=int(smooth_iters))
-        log_mesh_status(f"{label}/smooth", smoothed)
+        smoothed = repaired.copy()
+        if "clip_bounds" in repaired.metadata:
+            bounds = np.asarray(repaired.metadata["clip_bounds"])
+            on_plane = np.any(np.isclose(repaired.vertices[:,None,:],bounds[None,:,:],atol=1e-7,rtol=0),axis=(1,2))
+            operator = trimesh.smoothing.laplacian_calculation(smoothed,pinned_vertices=np.flatnonzero(on_plane))
+            trimesh.smoothing.filter_laplacian(smoothed,iterations=int(smooth_iters),
+                                              volume_constraint=False,laplacian_operator=operator)
+        else:
+            smoothed = repaired.smoothed(filter="laplacian", iterations=int(smooth_iters))
         smoothed = repair_mesh_basic(smoothed)
-        smooth_status = log_mesh_status(f"{label}/smooth-repair", smoothed)
+        smooth_status = log_mesh_status(f"{label}/smooth-repair", smoothed, check_self_intersection=check_self_intersection)
         if not smooth_status.valid:
             print(f"[Fallback] smoothing made {label} invalid; using the unsmoothed valid mesh")
             return repaired, repaired_status
@@ -268,7 +309,7 @@ def _finish_candidate(mesh, smooth_iters: int, keep_largest: bool, label: str):
         parts = repaired.split(only_watertight=False)
         repaired = max(parts, key=lambda part: abs(part.volume) if part.is_volume else part.area)
         repaired = repair_mesh_basic(repaired)
-        repaired_status = log_mesh_status(f"{label}/largest-repair", repaired)
+        repaired_status = log_mesh_status(f"{label}/largest-repair", repaired, check_self_intersection=check_self_intersection)
     return repaired, repaired_status
 
 
@@ -278,11 +319,15 @@ def postprocess_mesh(
     target_faces: int | None,
     keep_largest: bool = False,
     input_status: MeshStatus | None = None,
+    check_self_intersection: bool = True,
 ):
     """Prefer a valid COMSOL mesh over the requested face count."""
     raw = mesh.copy()
-    raw_status = input_status or log_mesh_status("postprocess-input", raw)
+    raw_status = input_status or log_mesh_status("postprocess-input", raw, check_self_intersection=check_self_intersection)
     o3d = load_open3d_optional()
+    if target_faces and "clip_bounds" in raw.metadata:
+        print("[Boundary protection] Triangle reduction skipped to preserve exact cut edges and periodic caps.")
+        target_faces = None
 
     if target_faces is not None:
         target_faces = int(target_faces)
@@ -293,7 +338,8 @@ def postprocess_mesh(
                 print(f"[Decimation] trying soft target {candidate_target:,} faces")
                 candidate = _simplify(raw, candidate_target, o3d)
                 decimated_status = log_mesh_status(
-                    f"decimation-{candidate_target}", candidate
+                    f"decimation-{candidate_target}", candidate,
+                    check_self_intersection=check_self_intersection,
                 )
                 if not decimated_status.valid:
                     print(
@@ -303,12 +349,14 @@ def postprocess_mesh(
                 candidate, status = _finish_candidate(
                     candidate, smooth_iters, keep_largest,
                     f"decimation-{candidate_target}",
+                    check_self_intersection=check_self_intersection,
                 )
                 if status.valid:
                     stl_preview = _at_stl_precision(candidate)
                     preview_status = log_mesh_status(
                         f"decimation-{candidate_target}/stl-float32-preview",
                         stl_preview,
+                        check_self_intersection=check_self_intersection,
                     )
                     if not preview_status.valid:
                         print(
@@ -331,11 +379,12 @@ def postprocess_mesh(
 
     print("[Fallback] using the pre-decimation mesh")
     fallback, fallback_status = _finish_candidate(
-        raw, smooth_iters, keep_largest, "pre-decimation"
+        raw, smooth_iters, keep_largest, "pre-decimation", check_self_intersection=check_self_intersection,
     )
     if fallback_status.valid:
         preview_status = log_mesh_status(
-            "pre-decimation/stl-float32-preview", _at_stl_precision(fallback)
+            "pre-decimation/stl-float32-preview", _at_stl_precision(fallback),
+            check_self_intersection=check_self_intersection,
         )
         if not preview_status.valid:
             print(
@@ -346,7 +395,8 @@ def postprocess_mesh(
             fallback = _at_stl_precision(fallback)
     if not fallback_status.valid and raw_status.valid:
         raw_preview_status = log_mesh_status(
-            "untouched-pre-decimation/stl-float32-preview", _at_stl_precision(raw)
+            "untouched-pre-decimation/stl-float32-preview", _at_stl_precision(raw),
+            check_self_intersection=check_self_intersection,
         )
         if raw_preview_status.valid:
             print("[Fallback] repair changed validity; using untouched pre-decimation mesh")
@@ -358,6 +408,7 @@ def export_validated_stl(
     mesh: trimesh.Trimesh,
     output_path,
     strict: bool = True,
+    check_self_intersection: bool = True,
 ) -> tuple[trimesh.Trimesh, MeshStatus]:
     """Validate the float32 STL representation before atomically publishing it."""
     path = Path(output_path)
@@ -367,7 +418,17 @@ def export_validated_stl(
         reloaded = trimesh.load_mesh(str(temporary), file_type="stl", process=True)
         if not isinstance(reloaded, trimesh.Trimesh):
             raise RuntimeError("STL round-trip did not produce a triangle mesh")
-        status = log_mesh_status("stl-roundtrip", reloaded)
+        reloaded.metadata.update(mesh.metadata)
+        if "clip_bounds" in mesh.metadata:
+            from domain_geometry import inspect_periodic_boundaries
+            periodic = inspect_periodic_boundaries(reloaded, mesh.metadata["clip_bounds"],
+                                                  mesh.metadata.get("periodic_axes", []),
+                                                  tolerance=max(1e-6,float(np.max(reloaded.extents))*1e-6))
+            reloaded.metadata["periodic_boundaries"] = periodic
+            if any(not item["matched"] for item in periodic.values()):
+                raise RuntimeError("Serialized STL periodic boundaries do not match")
+            print(f"[Periodic STL] {periodic}", flush=True)
+        status = log_mesh_status("stl-roundtrip", reloaded, check_self_intersection=check_self_intersection)
         if strict and not status.valid:
             raise RuntimeError(
                 "serialized STL failed strict validation: "

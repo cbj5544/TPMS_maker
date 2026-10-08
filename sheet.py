@@ -127,52 +127,10 @@ def validate_args(args) -> None:
 # Grid builder (mm -> cell coordinates)
 # ---------------------------
 def make_grid(cell_size_mm: float, n_cells: tuple[int, int, int], res_per_cell: int, margin_mm: float = 0.0):
-    # base samples (no margin)
-    nx0, ny0, nz0 = [int(res_per_cell * c) for c in n_cells]
-    if min(nx0, ny0, nz0) < 10:
-        raise ValueError("Grid too small. Increase res_per_cell or n_cells.")
+    from domain_geometry import make_grid as make_domain_grid
+    return make_domain_grid(cell_size_mm, n_cells, res_per_cell, margin_mm, overscan=3)
 
-    Lx, Ly, Lz = [cell_size_mm * c for c in n_cells]
 
-    # convert margin(mm) -> extra samples per side (keep voxel size ~ cell_size/res)
-    # dx0 = cell_size_mm / res_per_cell
-    dx0 = cell_size_mm / float(res_per_cell)
-    add = int(np.ceil(margin_mm / dx0)) if margin_mm > 0 else 0
-
-    nx = nx0 + 2 * add
-    ny = ny0 + 2 * add
-    nz = nz0 + 2 * add
-
-    '''
-    # extents in mm
-    x0, x1 = -add * dx0, Lx + add * dx0
-    y0, y1 = -add * dx0, Ly + add * dx0
-    z0, z1 = -add * dx0, Lz + add * dx0
-    '''
-
-    x0 = -Lx/2 - add*dx0
-    x1 =  Lx/2 + add*dx0
-    
-    y0 = -Ly/2 - add*dx0
-    y1 =  Ly/2 + add*dx0
-    
-    z0 = -Lz/2 - add*dx0
-    z1 =  Lz/2 + add*dx0
-
-    # mm-grid
-    x = np.linspace(x0, x1, nx, endpoint=False, dtype=np.float32)
-    y = np.linspace(y0, y1, ny, endpoint=False, dtype=np.float32)
-    z = np.linspace(z0, z1, nz, endpoint=False, dtype=np.float32)
-
-    X, Y, Z = np.meshgrid(x, y, z, indexing="ij")
-
-    # normalize to cell units (period stays with cell_size_mm)
-    Xn = X / cell_size_mm
-    Yn = Y / cell_size_mm
-    Zn = Z / cell_size_mm
-
-    spacing = (float(x[1] - x[0]), float(y[1] - y[0]), float(z[1] - z[0]))  # mm
-    return Xn, Yn, Zn, spacing
 
 # ---------------------------
 # Relative density proxy (voxel occupancy of band)
@@ -499,6 +457,7 @@ def build_sdf_mm_from_F_grad(
     spacing,
     grad_floor: float = 1e-3,
     cap_mm: float | None = None,
+    period_voxels: int | None = None,
 ):
     """
     Smooth SDF approximation (in mm) using:
@@ -520,7 +479,8 @@ def build_sdf_mm_from_F_grad(
     dzn = float(Zn[0, 0, 1] - Zn[0, 0, 0])
 
     # gradient in normalized coordinates (per cell-unit)
-    dFdx_n, dFdy_n, dFdz_n = np.gradient(F - level, dxn, dyn, dzn, edge_order=1)
+    from domain_geometry import periodic_gradient
+    dFdx_n, dFdy_n, dFdz_n = periodic_gradient(F - level, (dxn, dyn, dzn), period_voxels)
     grad_n = np.sqrt(dFdx_n**2 + dFdy_n**2 + dFdz_n**2)
 
     # floor to avoid blow-up
@@ -675,6 +635,8 @@ def mesh_from_signed_field_padded(
     spacing,
     pad: int = 3,
     mc_step_size: int = 2,
+    domain_bounds=None,
+    origin=None,
 ):
     """
     Extract isosurface H=0 from a signed field where:
@@ -683,6 +645,9 @@ def mesh_from_signed_field_padded(
     Uses padding with strictly positive values to force capping (avoid boundary cuts).
     """
     H = H.astype(np.float32, copy=False)
+    if domain_bounds is not None:
+        from domain_geometry import mesh_in_domain
+        return mesh_in_domain(H, spacing, origin, domain_bounds, pad=pad, step_size=mc_step_size)
 
     hmin, hmax = float(H.min()), float(H.max())
     if not (hmin <= 0.0 <= hmax):
@@ -784,7 +749,7 @@ def append_sheet_result_excel(
             tmp_path.unlink()
     print(f"[Excel saved] {result_path.resolve()}")
 
-def main():
+def main(argv=None, result_callback=None, check_self_intersection=True, validation_callback=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--tpms", choices=TPMS_FUNCS.keys(), default=COMMON_DEFAULTS["tpms"])
     ap.add_argument("--cell", type=float, default=COMMON_DEFAULTS["cell"], help="unit cell size (mm)")
@@ -834,7 +799,7 @@ def main():
         help="0: keep all components, 1: keep only the largest connected component."
     )
     
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     level = 0.0 if args.level is None else float(args.level)
     
     # ===== 자동 저장 파일명 생성: S{cell*nx}_{cell}_{rd}.stl =====
@@ -860,7 +825,10 @@ def main():
     Xn, Yn, Zn, spacing = make_grid(args.cell, n_cells, args.res, margin_mm=float(args.margin))
     spacing_for_mesh = spacing  # mm spacing for marching cubes
 
-    F_full = TPMS_FUNCS[args.tpms](Xn, Yn, Zn, k=2 * np.pi).astype(np.float32)
+    coords = (Xn, Yn, Zn) if args.tpms == "custom" else tuple(np.mod(v, 1.0) for v in (Xn, Yn, Zn))
+    F_full = TPMS_FUNCS[args.tpms](*coords, k=2 * np.pi).astype(np.float32)
+    from domain_geometry import field_is_periodic
+    field_period = args.res if args.tpms != "custom" or field_is_periodic(F_full,args.res) else None
 
     # ------------------------------------------------------------
     # (2) Build approximate signed-distance field in mm for F=level
@@ -873,6 +841,7 @@ def main():
         spacing=spacing_for_mesh,   # ← 이 줄 추가 (또는 spacing=spacing)
         grad_floor=1e-3,
         cap_mm=0.5 * float(args.cell),
+        period_voxels=field_period,
     ).astype(np.float32)
 
     sdf_for_mesh = sdf_mm_full  # meshing은 full domain(=margin 포함)에서
@@ -882,7 +851,7 @@ def main():
     #     CORE = margin 제외 영역
     # ------------------------------------------------------------
     dx0 = float(args.cell) / float(args.res)
-    add = int(np.ceil(float(args.margin) / dx0)) if (args.margin and args.margin > 0) else 0
+    add = (int(np.ceil(float(args.margin) / dx0)) if args.margin > 0 else 0) + 3
     sdf_core = sdf_mm_full[add:-add, add:-add, add:-add] if add > 0 else sdf_mm_full
 
     if not (0.0 < float(args.rd) < 1.0):
@@ -941,11 +910,11 @@ def main():
     
         # 원래 도메인 경계(= margin 포함된 도메인)
         dx0 = float(args.cell) / float(args.res)
-        add_dom = int(np.ceil(float(args.margin) / dx0)) if (args.margin and float(args.margin) > 0) else 0
+        add_dom = add
         Lz = float(args.cell) * float(args.nz)
-        z_start = -0.5 * Lz - add_dom * dx0  # consistent with centered make_grid()
-        z_bottom = float(z_start)
-        z_top    = float(z_start + dz * nz0)
+        z_start = -0.5 * Lz - add_dom * dx0 + 0.5 * dz
+        z_bottom = -0.5 * Lz - float(args.margin)
+        z_top = 0.5 * Lz + float(args.margin)
     
         # 양쪽 padding
         n_add_top = int(np.ceil(float(args.plate_top) / dz)) + 2 if use_top else 0
@@ -966,13 +935,13 @@ def main():
         # TOP plate
         if use_top:
             z0_top = z_top - float(args.plate_top_overlap)
-            z1_top = z_top + float(args.plate_top)
+            z1_top = z_top + float(args.plate_top) + 3*dz
             H_top = np.maximum(z0_top - Zmm2, Zmm2 - z1_top).astype(np.float32, copy=False)
             H_union2 = np.minimum(H_union2, H_top)
     
         # BOTTOM plate
         if use_bot:
-            z0_bot = z_bottom - float(args.plate_bottom)
+            z0_bot = z_bottom - float(args.plate_bottom) - 3*dz
             z1_bot = z_bottom + float(args.plate_bottom_overlap)
             H_bot = np.maximum(z0_bot - Zmm2, Zmm2 - z1_bot).astype(np.float32, copy=False)
             H_union2 = np.minimum(H_union2, H_bot)
@@ -982,6 +951,12 @@ def main():
     else:
         # 플레이트 없는 경우도 동일한 가드/재시도 경로를 타도록 H 필드를 직접 구성
         H_for_mesh = (np.abs(sdf_for_mesh) - 0.5 * float(w_mm)).astype(np.float32, copy=False)
+    from domain_geometry import domain_bounds
+    physical_bounds = domain_bounds(args.cell, n_cells, args.margin, args.plate_bottom, args.plate_top)
+    grid_origin = (-0.5*args.cell*args.nx - add*dx0 + 0.5*spacing_for_mesh[0],
+                   -0.5*args.cell*args.ny - add*dx0 + 0.5*spacing_for_mesh[1],
+                   -0.5*args.cell*args.nz - add*dx0 + 0.5*spacing_for_mesh[2]
+                   - (n_add_bot*spacing_for_mesh[2] if use_top or use_bot else 0))
 
     # ------------------------------------------------------------
     # (5) Meshing with watertight guarantee + Postprocess
@@ -995,34 +970,42 @@ def main():
     def extract_and_post(base_field, sigma_vox: float, eps_scale: float, step: int):
         fld = base_field
         if sigma_vox and sigma_vox > 0:
-            fld = ndi.gaussian_filter(fld, sigma=float(sigma_vox)).astype(np.float32)
+            from domain_geometry import smooth_field
+            fld = smooth_field(fld, sigma_vox, field_period,
+                               axes=(0, 1) if use_top or use_bot else (0, 1, 2))
         eps = float(eps_scale) * float(min(spacing_for_mesh))
         fld = np.where(np.abs(fld) < eps, -eps, fld).astype(np.float32)
 
-        m = mesh_from_signed_field_padded(fld, spacing_for_mesh, pad=args.pad, mc_step_size=step)
+        m = mesh_from_signed_field_padded(fld, spacing_for_mesh, pad=args.pad, mc_step_size=step,
+                                          domain_bounds=physical_bounds, origin=grid_origin)
+        from domain_geometry import finish_domain_mesh
+        m = finish_domain_mesh(m, physical_bounds, args.cell, args.margin, args.plate_bottom, args.plate_top,
+                               custom=args.tpms == "custom")
         print(f"[Mesh] sigma={sigma_vox} eps={eps:.2e} step={step}")
         raw_status = log_mesh_status(
             "marching-cubes", m,
-            check_self_intersection=bool(args.debug_raw_exact),
+            check_self_intersection=bool(args.debug_raw_exact) and check_self_intersection,
         )
         target_faces = None if args.faces == 0 else args.faces
         mp = postprocess_mesh(
             m, args.smooth, target_faces,
             keep_largest=bool(args.keep_largest), input_status=raw_status,
+            check_self_intersection=False,
         )
-        post_status = log_mesh_status("postprocess-result", mp)
+        post_status = log_mesh_status("postprocess-result", mp, check_self_intersection=False)
         return mp, post_status
 
-    # 실패 시 스무딩/eps를 키우고 step_size=1로 낮춰 자동 재시도
+    # Use every sample for accurate boundary caps, including thin sheets.
+    # Failed validation retries with increased smoothing and epsilon.
     attempts = [
-        (float(args.mc_sigma), 1e-4, 2),
+        (float(args.mc_sigma), 1e-4, 1),
         (float(args.mc_sigma) + 0.4, 1e-3, 1),
         (float(args.mc_sigma) + 0.8, 1e-2, 1),
     ]
     mesh_pp = None
     for k, (sig, esc, step) in enumerate(attempts):
         if k > 0:
-            print(f"[Retry {k}] watertight 실패 → sigma={sig}, eps_scale={esc}, step={step}로 재시도")
+            print(f"[Retry {k}] mesh validation failed; retrying with sigma={sig}, eps_scale={esc}, step={step}")
         mesh_pp, final_status = extract_and_post(H_for_mesh, sig, esc, step)
         if final_status.valid:
             break
@@ -1042,21 +1025,26 @@ def main():
     # Center the final STL at the origin
     bbox_center = mesh_pp.bounds.mean(axis=0)
     mesh_pp.apply_translation(-bbox_center)
+    mesh_pp.metadata["clip_bounds"] = (physical_bounds-bbox_center).tolist()
         
     if args.stl_save:
         mesh_pp, saved_status = export_validated_stl(
-            mesh_pp, out_path, strict=not args.no_strict
+            mesh_pp, out_path, strict=not args.no_strict,
+            check_self_intersection=check_self_intersection,
         )
         print(f"[Saved] {out_path}")
     else:
         print("[STL skipped] stl_save=off")
+        final_status = log_mesh_status("final-unsaved",mesh_pp,check_self_intersection=check_self_intersection)
     
+    if validation_callback is not None:
+        validation_callback(saved_status if args.stl_save else final_status)
     tpms_area = mesh_pp.area
     tpms_volume = abs(mesh_pp.volume)
     original_volume = (args.cell ** 3) * args.nx * args.ny * args.nz
     specific_surface_area = tpms_area / original_volume
     
-    append_sheet_result_excel(
+    (result_callback or append_sheet_result_excel)(
         args=args,
         achieved_rd=achieved,
         w_mm=w_mm,

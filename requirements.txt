@@ -3,6 +3,9 @@ pandas
 scipy
 scikit-image
 trimesh
+shapely>=2.0
+triangle>=20250106
+rtree>=1.0
 openpyxl
 
 # Optional: enables face-count decimation and additional mesh cleanup.

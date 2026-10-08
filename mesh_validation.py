@@ -14,6 +14,28 @@ import trimesh
 _OPEN3D_WARNING_SHOWN = False
 
 
+def _separated_by_triangle_plane(a, b):
+    """Prove strict separation using exact signs of binary vertex coordinates.
+
+    Nearly coplanar triangles can be false positives in Open3D. Reject a
+    reported pair only if all vertices lie strictly on one side of the other
+    triangle's plane. No distance tolerance accepts crossings or contact.
+    """
+    from fractions import Fraction
+    if not np.isfinite(a).all() or not np.isfinite(b).all():
+        return False
+    exact = [[[Fraction.from_float(float(x)) for x in vertex] for vertex in triangle]
+             for triangle in (a, b)]
+    for plane, other in (exact, exact[::-1]):
+        u = [plane[1][i] - plane[0][i] for i in range(3)]
+        v = [plane[2][i] - plane[0][i] for i in range(3)]
+        normal = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+        signs = [sum(normal[i] * (point[i] - plane[0][i]) for i in range(3)) for point in other]
+        if all(sign > 0 for sign in signs) or all(sign < 0 for sign in signs):
+            return True
+    return False
+
+
 def _separated_at_planar_cap(a, b):
     """Prove separation when one triangle is exactly on an axis-aligned plane.
 
@@ -141,11 +163,12 @@ def inspect_mesh(
         if check_self_intersection:
             pairs = np.asarray(o3m.get_self_intersecting_triangles(),dtype=int).reshape(-1,2)
             triangles = np.asarray(mesh.triangles)
-            separated = sum(_separated_at_planar_cap(triangles[a],triangles[b]) for a,b in pairs)
+            separated = sum(_separated_by_triangle_plane(triangles[a], triangles[b])
+                            or _separated_at_planar_cap(triangles[a], triangles[b]) for a, b in pairs)
             intersection_pairs = len(pairs)-separated
             self_intersection = intersection_pairs>0
             if separated:
-                print(f"[Intersection precision] {separated} reported pairs proved disjoint at exact cap planes")
+                print(f"[Intersection precision] {separated} reported pairs proved disjoint by separating planes")
         else:
             self_intersection = None
             intersection_pairs = None

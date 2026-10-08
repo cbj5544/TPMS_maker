@@ -13,7 +13,7 @@ from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSlider, QSpinBox, QStackedWidget,
     QSplitter, QVBoxLayout, QWidget,
 )
 import trimesh
@@ -23,6 +23,10 @@ from .model import Design, SHAPES, load_project, save_project
 from .gpu_viewer import MeshViewer
 from .controls import FormSpinBox, FormDoubleSpinBox, FormComboBox, FormulaEditor
 from .formula import validate_surface
+from .batch_settings import VARIABLES, combination_rows, append_rows, reset_rows
+from .batch_results import RESULT_FIELDS, DEFAULT_RESULTS
+from .file_names import NAME_FIELDS, NameAllocator
+from .batch_dashboard import BatchDashboard
 
 STYLE = """
 QWidget { background: #111922; color: #e4ebf2; font-family: 'Segoe UI'; font-size: 12px; }
@@ -42,7 +46,7 @@ QPushButton:checked { background: #164c47; color: #86f0d8; border-color: #4abca4
 QPushButton#primary { background: #64dfc0; color: #102a27; font-weight: 700; border: none; }
 QPushButton#primary:hover { background: #89efd5; }
 QPushButton:disabled { color: #657789; background: #1c2834; border-color: #2a3846; }
-QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit { background: #0f1822; border: 1px solid #34475b; border-radius: 5px; padding: 6px; min-height: 18px; }
+QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit { background: #0f1822; border: 1px solid #34475b; border-radius: 5px; padding: 6px 10px; min-height: 18px; }
 QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: #64dfc0; }
 QComboBox QAbstractItemView { selection-background-color: #24574e; }
 QScrollArea { border: none; background: transparent; }
@@ -54,7 +58,18 @@ QProgressBar::chunk { background: #64dfc0; }
 QPlainTextEdit { background: #0c131b; color: #99aebe; border: 1px solid #293746; border-radius: 5px; font-family: Consolas; font-size: 11px; }
 QSplitter::handle { background: #0d141c; width: 8px; height: 8px; }
 QCheckBox { spacing: 8px; background: transparent; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #93a5b8; border-radius: 3px; background: #0f1822; }
+QCheckBox::indicator:hover { border: 1px solid #86f0d8; }
+QCheckBox::indicator:checked { background: #64dfc0; border: 1px solid #e4ebf2; }
+QRadioButton { spacing: 5px; background: transparent; }
+QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid #93a5b8; border-radius: 3px; background: #0f1822; }
+QRadioButton::indicator:hover { border: 1px solid #86f0d8; }
+QRadioButton::indicator:checked { background: #64dfc0; border: 1px solid #e4ebf2; }
 QToolTip { color: #e4ebf2; background: #243444; border: 1px solid #4b6074; }
+QTableWidget { background: #101923; alternate-background-color: #17222e; gridline-color: #293746; border: 1px solid #293746; }
+QTableWidget::item { padding: 5px; }
+QTableWidget::item:selected { background: #24574e; }
+QHeaderView::section { background: #223242; color: #e4ebf2; padding: 6px; border: 1px solid #293746; }
 """
 
 
@@ -117,6 +132,9 @@ class Studio(QMainWindow):
         self.jobs.failed.connect(self.on_failure)
         self.jobs.cancelled.connect(self.on_cancelled)
         self.jobs.busy_changed.connect(self.set_busy)
+        self.jobs.batch_completed.connect(self.on_batch_complete)
+        self.variable_path = Path(__file__).resolve().parents[1] / 'variable.xlsx'
+        self.multiple_fields = {}
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_elapsed)
         self.started = 0
@@ -147,16 +165,27 @@ class Studio(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         root.addWidget(splitter, 1)
         left, left_layout = panel()
-        left.setMinimumWidth(290)
-        left.setMaximumWidth(380)
-        left_layout.addWidget(section_header("01", "Design Settings"))
+        left.setMinimumWidth(400)
+        left.setMaximumWidth(460)
+        design_header = QHBoxLayout()
+        design_header.setSpacing(4)
+        design_header.addWidget(section_header("01", "Design Settings"), 1)
+        self.single_mode = QRadioButton('Single')
+        self.multiple_mode = QRadioButton('Multiple')
+        self.single_mode.setChecked(True)
+        design_header.addWidget(self.single_mode)
+        design_header.addWidget(self.multiple_mode)
+        left_layout.addLayout(design_header)
         scroll = QScrollArea()
+        scroll.setObjectName('designSettingsScroll')
         scroll.setWidgetResizable(True)
         self.settings = QWidget()
         body = QVBoxLayout(self.settings)
-        body.setContentsMargins(0, 0, 8, 0)
+        body.setContentsMargins(4, 0, 8, 0)
         body.setSpacing(16)
-        scroll.setWidget(self.settings)
+        self.settings_stack = QStackedWidget()
+        self.settings_stack.addWidget(self.settings)
+        scroll.setWidget(self.settings_stack)
         left_layout.addWidget(scroll, 1)
         self.presets = FormComboBox()
         self.presets.addItems(["Select a preset", "Gyroid · Standard", "Diamond · Low density", "Strut · Compression specimen"])
@@ -210,11 +239,18 @@ class Studio(QMainWindow):
         self.controls["faces"].setSingleStep(5000)
         self.controls["faces"].setSpecialValueText("No reduction")
         self.add_combo(advanced_form, "side", "Strut Region", [("Negative (neg)", "neg"), ("Positive (pos)", "pos")])
+        periodic = QCheckBox('Match Periodic Boundaries')
+        periodic.setToolTip('Match nodes and triangles on opposite periodic faces. Leave off for ordinary specimen exports.')
+        periodic.toggled.connect(self.design_changed)
+        self.controls['match_periodic_boundaries'] = periodic
+        advanced_form.addRow(periodic)
         body.addWidget(self.advanced)
         self.advanced.hide()
         advanced_toggle.toggled.connect(self.advanced.setVisible)
         advanced_toggle.toggled.connect(lambda on: advanced_toggle.setText("Hide Advanced" if on else "Show Advanced"))
         body.addStretch()
+        self.build_multiple_panel()
+        self.multiple_mode.toggled.connect(self.mode_changed)
         self.preview_button = button("Render", lambda: self.generate(True))
         self.preview_button.setToolTip("Render a low-resolution preview (up to 32 samples per cell). Use Generate Final before exporting.")
         self.generate_button = button("Generate Final", lambda: self.generate(False), True)
@@ -250,27 +286,66 @@ class Studio(QMainWindow):
         view_options.addWidget(self.cut_slider, 1)
         mid_layout.addLayout(view_options)
         mid_layout.addWidget(label("Drag: Rotate   ·   Wheel: Zoom   ·   Shift + Drag: Pan", "muted"))
-        splitter.addWidget(middle)
+        self.workspace_stack = QStackedWidget()
+        self.workspace_stack.addWidget(middle)
+        batch_panel, batch_layout = panel()
+        batch_panel.setMinimumWidth(440)
+        batch_layout.addWidget(section_header('02', 'Batch Workspace'))
+        self.batch_dashboard = BatchDashboard()
+        self.batch_dashboard.refresh_button.clicked.connect(self.refresh_batch_list)
+        batch_layout.addWidget(self.batch_dashboard, 1)
+        self.workspace_stack.addWidget(batch_panel)
+        splitter.addWidget(self.workspace_stack)
 
         right, right_layout = panel()
-        right.setMinimumWidth(240)
-        right.setMaximumWidth(295)
+        right.setMinimumWidth(280)
+        right.setMaximumWidth(330)
         right_layout.addWidget(section_header("03", "Results"))
         self.result_badge = label("No result yet.", "eyebrow")
         self.result_badge.setWordWrap(True)
         right_layout.addWidget(self.result_badge)
+        self.single_results = QWidget()
+        single_results_layout = QVBoxLayout(self.single_results)
+        single_results_layout.setContentsMargins(0, 0, 0, 0)
         self.metrics = {}
         for key, title in [("rd", "Achieved Density · Core Voxels"), ("volume", "Mesh Volume"), ("area", "Mesh Surface Area"), ("faces", "Triangles")]:
-            right_layout.addWidget(label(title, "muted"))
+            single_results_layout.addWidget(label(title, "muted"))
             self.metrics[key] = label("—", "metric")
-            right_layout.addWidget(self.metrics[key])
+            single_results_layout.addWidget(self.metrics[key])
         self.validation_label = label("Awaiting mesh validation", "muted")
         self.validation_label.setWordWrap(True)
-        right_layout.addWidget(self.validation_label)
+        single_results_layout.addWidget(self.validation_label)
         note = label("Density uses the core only. Mesh volume and area include plates and margins.", "muted")
         note.setWordWrap(True)
-        right_layout.addWidget(note)
-        right_layout.addStretch()
+        single_results_layout.addWidget(note)
+        results_scroll = QScrollArea()
+        results_scroll.setWidgetResizable(True)
+        results_body = QWidget()
+        results_layout = QVBoxLayout(results_body)
+        results_layout.setContentsMargins(0, 0, 8, 0)
+        results_layout.addWidget(self.single_results)
+        self.multiple_results = QWidget()
+        multiple_layout = QVBoxLayout(self.multiple_results)
+        multiple_layout.setContentsMargins(0, 0, 0, 0)
+        note = label('Select results to record in each input row of variable.xlsx.', 'muted')
+        note.setWordWrap(True)
+        multiple_layout.addWidget(note)
+        self.result_options = {}
+        for key, title in RESULT_FIELDS:
+            option = QCheckBox(title)
+            option.setChecked(key in DEFAULT_RESULTS)
+            option.toggled.connect(self.sync_result_state)
+            multiple_layout.addWidget(option)
+            self.result_options[key] = option
+        note = label('Export STL: save files + record results\nExport Excel: calculate and record results only\nExisting files are never overwritten.', 'muted')
+        note.setWordWrap(True)
+        multiple_layout.addWidget(note)
+        self.multiple_results.hide()
+        results_layout.addWidget(self.multiple_results)
+        self.build_save_options(results_layout)
+        results_layout.addStretch()
+        results_scroll.setWidget(results_body)
+        right_layout.addWidget(results_scroll, 1)
         self.export_button = button("Export STL", self.export_stl, True)
         self.excel_button = button("Export Excel", self.export_excel)
         self.export_button.setEnabled(False)
@@ -278,7 +353,7 @@ class Studio(QMainWindow):
         right_layout.addWidget(self.export_button)
         right_layout.addWidget(self.excel_button)
         splitter.addWidget(right)
-        splitter.setSizes([320, 780, 260])
+        splitter.setSizes([400, 700, 260])
 
         footer = QHBoxLayout()
         self.status = label("Ready", "muted")
@@ -303,6 +378,226 @@ class Studio(QMainWindow):
         log_toggle.toggled.connect(self.logs.setVisible)
         root.addWidget(self.logs)
 
+    def build_multiple_panel(self):
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(4, 0, 0, 0)
+        note = label('Select variables to vary. Unselected variables use the default settings.', 'muted')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        selector_row = QHBoxLayout()
+        self.variable_selector = FormComboBox()
+        for key, title, _, _ in VARIABLES:
+            self.variable_selector.addItem(title, key)
+        selector_row.addWidget(self.variable_selector, 1)
+        selector_row.addWidget(button('Add', self.add_multiple_variable))
+        layout.addLayout(selector_row)
+        self.multiple_form = QFormLayout()
+        self.multiple_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        layout.addLayout(self.multiple_form)
+        hint = label('Values: 20, 30, 40\nrange(start, step, end), including end\nExample: range(20, 10, 40) → 20, 30, 40', 'muted')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.combination_label = label('Select at least one variable.', 'muted')
+        self.combination_label.setWordWrap(True)
+        layout.addWidget(self.combination_label)
+        self.append_button = button('Add to variable.xlsx', self.append_multiple, True)
+        self.append_button.setEnabled(False)
+        layout.addWidget(self.append_button)
+        layout.addWidget(button('Reset variable.xlsx', self.reset_multiple))
+        note = label('Existing rows are kept when adding. Blank cells use defaults. Choose results and export on the right.', 'muted')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        self.settings_stack.addWidget(container)
+
+    def build_save_options(self, layout):
+        self.save_options = QWidget()
+        body = QVBoxLayout(self.save_options)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(label('STL Save Folder', 'section'))
+        row = QHBoxLayout()
+        self.save_folder = QLineEdit()
+        self.save_folder.setPlaceholderText('Choose an STL save folder')
+        self.save_folder.setToolTip('Destination folder for STL files; overrides Excel STL paths for this export.')
+        self.save_folder.textChanged.connect(self.update_filename_preview)
+        row.addWidget(self.save_folder, 1)
+        browse = button('…', self.browse_save_folder)
+        browse.setFixedWidth(30)
+        browse.setStyleSheet('padding: 0px;')
+        browse.setToolTip('Choose folder')
+        row.addWidget(browse)
+        body.addLayout(row)
+        self.auto_name = QCheckBox('Auto File Name')
+        self.auto_name.setChecked(True)
+        self.auto_name.setToolTip('tpms1.stl, tpms2.stl, …; numbering continues after existing files.')
+        body.addWidget(self.auto_name)
+        self.name_template = QLineEdit('[Cell Size (mm)]([Target Density (%)])')
+        self.name_template.setEnabled(False)
+        self.name_template.textChanged.connect(self.update_filename_preview)
+        body.addWidget(self.name_template)
+        row = QHBoxLayout()
+        self.name_variable = FormComboBox()
+        for key, title in NAME_FIELDS:
+            self.name_variable.addItem(title, key)
+        self.insert_name_button = button('Insert', self.insert_name_variable)
+        self.insert_name_button.setToolTip('Insert the selected variable at the text cursor; no exact typing needed.')
+        self.name_variable.setEnabled(False)
+        self.insert_name_button.setEnabled(False)
+        row.addWidget(self.name_variable, 1)
+        row.addWidget(self.insert_name_button)
+        body.addLayout(row)
+        self.filename_preview = label('', 'muted')
+        self.filename_preview.setWordWrap(True)
+        body.addWidget(self.filename_preview)
+        self.auto_name.toggled.connect(self.naming_mode_changed)
+        layout.addWidget(self.save_options)
+        self.update_filename_preview()
+
+    def browse_save_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, 'STL Save Folder', self.save_folder.text())
+        if folder:
+            self.save_folder.setText(folder)
+
+    def naming_mode_changed(self, auto):
+        for control in (self.name_template, self.name_variable, self.insert_name_button):
+            control.setEnabled(not auto)
+        self.update_filename_preview()
+
+    def insert_name_variable(self):
+        self.name_template.insert(f'[{self.name_variable.currentText()}]')
+        self.name_template.setFocus()
+
+    def filename_options(self):
+        folder = self.save_folder.text().strip()
+        if not folder:
+            raise ValueError('Choose an STL save folder.')
+        return {'directory': str(Path(folder).expanduser().resolve()), 'auto': self.auto_name.isChecked(),
+                'template': self.name_template.text()}
+
+    def update_filename_preview(self):
+        if not hasattr(self, 'filename_preview'):
+            return
+        try:
+            options = self.filename_options()
+            values = self.multiple_rows()[0] if self.multiple_mode.isChecked() and self.multiple_fields else asdict(self.design())
+            name = NameAllocator(options['directory']).allocate(values, options['auto'], options['template'])
+            self.filename_preview.setText(f'Example: {name.name}')
+        except (OSError, ValueError) as error:
+            self.filename_preview.setText(str(error))
+
+    def add_multiple_variable(self):
+        key = self.variable_selector.currentData()
+        if key in self.multiple_fields:
+            self.multiple_fields[key][0].setFocus()
+            return
+        _, title, _, hint = next(item for item in VARIABLES if item[0] == key)
+        field = QLineEdit()
+        field.setPlaceholderText(hint)
+        field.setToolTip(hint)
+        field.textChanged.connect(self.update_combinations)
+        row_widget = QWidget()
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(field, 1)
+        remove = button('×', lambda: self.remove_multiple_variable(key))
+        remove.setToolTip('Remove variable')
+        remove.setFixedWidth(26)
+        remove.setStyleSheet('padding: 0px; font-size: 18px;')
+        row.addWidget(remove)
+        self.multiple_form.addRow(title, row_widget)
+        self.multiple_fields[key] = (field, row_widget)
+        field.setFocus()
+        self.update_combinations()
+
+    def remove_multiple_variable(self, key):
+        _, row_widget = self.multiple_fields.pop(key)
+        self.multiple_form.removeRow(row_widget)
+        self.update_combinations()
+
+    def multiple_rows(self):
+        return combination_rows({key: field.text() for key, (field, _) in self.multiple_fields.items()})
+
+    def update_combinations(self):
+        try:
+            rows = self.multiple_rows()
+            self.combination_label.setText(f'{len(rows):,} combinations will be appended.')
+            self.append_button.setEnabled(not self.jobs.busy)
+        except ValueError as error:
+            self.combination_label.setText(str(error))
+            self.append_button.setEnabled(False)
+        self.update_filename_preview()
+
+    def mode_changed(self, multiple):
+        self.settings_stack.setCurrentIndex(1 if multiple else 0)
+        self.workspace_stack.setCurrentIndex(1 if multiple else 0)
+        if multiple:
+            self.refresh_batch_list()
+        self.preview_button.setVisible(not multiple)
+        self.generate_button.setVisible(not multiple)
+        self.single_results.setVisible(not multiple)
+        self.multiple_results.setVisible(multiple)
+        if multiple:
+            self.view_state.setText('Choose results on the right, then export the saved Excel rows.')
+        elif self.report is None:
+            self.view_state.setText('Set your parameters, then click Render or Generate Final.')
+        self.export_button.setToolTip('Generate STL files and record the selected results in variable.xlsx.' if multiple else '')
+        self.excel_button.setToolTip('Calculate and record selected results without saving STL files.' if multiple else '')
+        self.open_button.setEnabled(not multiple and not self.jobs.busy)
+        self.save_button.setEnabled(not multiple and not self.jobs.busy)
+        self.sync_result_state()
+        self.update_filename_preview()
+
+    def append_multiple(self):
+        try:
+            count = append_rows(self.variable_path, self.multiple_rows())
+            self.refresh_batch_list()
+            self.status.setText(f'Added {count:,} combinations to variable.xlsx. Generate when ready.')
+            QMessageBox.information(self, 'Added to variable.xlsx',
+                                    f'{count:,} combinations were added successfully.\n\nChoose results on the right, then click Export STL or Export Excel.')
+        except (OSError, ValueError) as error:
+            if not self.warn_excel_lock(error):
+                QMessageBox.warning(self, 'Excel Update Failed', f'{error}\n\nIf the file is open in Excel, close it and try again.')
+
+    def reset_multiple(self):
+        answer = QMessageBox.question(self, 'Reset variable.xlsx',
+                                      'Delete all variable names and values from variable.xlsx? Generated STL files will be kept.',
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            reset_rows(self.variable_path)
+            self.refresh_batch_list()
+            self.status.setText('variable.xlsx reset. All variable names and values cleared.')
+            QMessageBox.information(self, 'variable.xlsx Reset',
+                                    'variable.xlsx was reset successfully. All variable names and values have been cleared.')
+        except (OSError, ValueError) as error:
+            if not self.warn_excel_lock(error):
+                QMessageBox.warning(self, 'Excel Reset Failed', f'{error}\n\nClose the file in Excel and try again.')
+
+    def warn_excel_lock(self, error):
+        if 'Close this workbook in Excel' not in str(error):
+            return False
+        QMessageBox.warning(self, 'Close Excel File',
+                            'Please close variable.xlsx in Excel, then try again.\n\n'
+                            'Calculation results cannot be written while the workbook is open.\n'
+                            'If it is already closed, check that the file is not read-only and the folder is writable.')
+        return True
+
+    def on_batch_complete(self):
+        self.batch_dashboard.finish()
+        self.status.setText('Multiple export complete. Selected results recorded in variable.xlsx. See the Activity Log.')
+        self.progress.setValue(1)
+
+    def selected_results(self):
+        return [key for key, option in self.result_options.items() if option.isChecked()]
+
+    def refresh_batch_list(self):
+        if not self.jobs.busy:
+            self.batch_dashboard.preview(self.variable_path)
+
     def add_number(self, form, key, title, low, high, default, suffix="", decimals=None):
         control = FormSpinBox() if decimals is None else FormDoubleSpinBox()
         if decimals is not None:
@@ -325,7 +620,9 @@ class Studio(QMainWindow):
         form.addRow(title, control)
 
     def design(self):
-        values = {key: control.currentData() if isinstance(control, QComboBox) else control.value() for key, control in self.controls.items()}
+        values = {key: control.currentData() if isinstance(control, QComboBox) else
+                  control.isChecked() if isinstance(control, QCheckBox) else control.value()
+                  for key, control in self.controls.items()}
         values["rd"] /= 100
         values["custom_expression"] = self.expression.text()
         return Design.from_dict(values)
@@ -339,6 +636,8 @@ class Studio(QMainWindow):
             control = self.controls[key]
             if isinstance(control, QComboBox):
                 control.setCurrentIndex(control.findData(value))
+            elif isinstance(control, QCheckBox):
+                control.setChecked(value)
             else:
                 control.setValue(value * 100 if key == "rd" else value)
         self.loading = False
@@ -359,6 +658,7 @@ class Studio(QMainWindow):
         except ValueError as error:
             self.size_label.setText(str(error))
         self.sync_result_state()
+        self.update_filename_preview()
 
     def validate_formula(self, show_success=True):
         try:
@@ -378,6 +678,12 @@ class Studio(QMainWindow):
             return False
 
     def sync_result_state(self):
+        if hasattr(self, 'multiple_mode') and self.multiple_mode.isChecked():
+            self.result_badge.setText('Multiple · Select calculation results')
+            ready = not self.jobs.busy and any(option.isChecked() for option in self.result_options.values())
+            self.export_button.setEnabled(ready)
+            self.excel_button.setEnabled(ready)
+            return
         current = False
         if self.report:
             try:
@@ -388,20 +694,29 @@ class Studio(QMainWindow):
             resolution = self.report["effective"]["res"]
             self.view_state.setText(f"{mode} · Resolution {resolution} / cell" + ("" if current else " · Settings changed. Regenerate the mesh."))
             self.result_badge.setText(mode + (" result" if current else " · Previous settings"))
-        ready = bool(current and self.report and not self.report["preview"] and not self.jobs.busy)
+        else:
+            self.result_badge.setText('No result yet.')
+        ready = bool(current and self.report and not self.report["preview"] and not self.jobs.busy and self.single_mode.isChecked())
         self.export_button.setEnabled(ready)
         self.excel_button.setEnabled(ready)
 
     def preset_changed(self, index):
         if index == 0:
             return
-        design = [Design(), Design(tpms="d", rd=0.25), Design(kind="strut", nx=2, ny=2, nz=3, plate_top=0.5, plate_bottom=0.5, plate_top_overlap=0.15, plate_bottom_overlap=0.15)][index - 1]
+        design = [Design(), Design(tpms="d", rd=0.25), Design(kind="strut", nx=2, ny=2, nz=3)][index - 1]
         self.apply_design(design)
         self.dirty = True
         self.presets.setCurrentIndex(0)
 
     def generate(self, preview):
         try:
+            if self.multiple_mode.isChecked():
+                self.logs.clear()
+                self.logs.show()
+                self.phase = 'Exporting STL files and recording results'
+                self.started = time.monotonic()
+                self.jobs.start_batch(self.variable_path, metrics=self.selected_results(), save_stl=True, naming=self.filename_options())
+                return
             design = self.design()
             design.for_job(preview)
             if design.tpms == "custom" and not self.validate_formula(show_success=False):
@@ -411,15 +726,22 @@ class Studio(QMainWindow):
             self.started = time.monotonic()
             self.jobs.start(design, preview)
         except (ValueError, RuntimeError, OSError) as error:
-            QMessageBox.warning(self, "Check Settings", str(error))
+            if not self.warn_excel_lock(error):
+                QMessageBox.warning(self, "Check Settings", str(error))
 
     def set_busy(self, busy):
-        for widget in (self.settings, self.open_button, self.save_button, self.generate_button, self.preview_button):
+        for widget in (self.settings_stack, self.single_mode, self.multiple_mode, self.generate_button, self.preview_button):
             widget.setEnabled(not busy)
+        self.open_button.setEnabled(not busy and self.single_mode.isChecked())
+        self.save_button.setEnabled(not busy and self.single_mode.isChecked())
+        self.multiple_results.setEnabled(not busy)
+        self.save_options.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
         self.progress.setRange(0, 0 if busy else 1)
         self.progress.setValue(0)
         if busy:
+            if self.multiple_mode.isChecked():
+                self.batch_dashboard.begin()
             self.timer.start(500)
             self.update_elapsed()
         else:
@@ -428,8 +750,12 @@ class Studio(QMainWindow):
 
     def update_elapsed(self):
         self.status.setText(f"{self.phase} · {time.monotonic() - self.started:.0f}s")
+        if self.multiple_mode.isChecked():
+            self.batch_dashboard.update_summary()
 
     def on_log(self, text):
+        if self.multiple_mode.isChecked():
+            self.batch_dashboard.consume(text)
         text = text.replace("\r", "")
         self.logs.moveCursor(QTextCursor.MoveOperation.End)
         self.logs.insertPlainText(text)
@@ -457,7 +783,8 @@ class Studio(QMainWindow):
             self.validation_label.setText(f"✓ Watertight · Valid volume\n{intersection}\nComponents: {validation['components']}\nDensity error: {report['rd_abs_error'] * 100:.3f} pp")
             periodic = report.get("periodic_boundaries", {})
             matched = [axis for axis,item in periodic.items() if item["matched"]]
-            self.validation_label.setText(self.validation_label.text() + "\nPeriodic STL caps: " + (", ".join(matched) if matched else "not verified"))
+            periodic_text = (", ".join(matched) if matched else "not verified") if report['effective'].get('match_periodic_boundaries', False) else 'off'
+            self.validation_label.setText(self.validation_label.text() + "\nPeriodic STL caps: " + periodic_text)
             if report.get("warnings"):
                 self.validation_label.setText(self.validation_label.text() + "\nWarning: " + " ".join(report["warnings"]))
             if report["effective"]["tpms"] == "custom":
@@ -483,11 +810,16 @@ class Studio(QMainWindow):
             self.viewer.reset_view()
 
     def on_failure(self, message):
+        if self.multiple_mode.isChecked():
+            self.batch_dashboard.finish(error=message)
         self.status.setText("Job failed. Check the Activity Log.")
         self.logs.show()
-        QMessageBox.warning(self, "Job Failed", message)
+        if not self.warn_excel_lock(message):
+            QMessageBox.warning(self, "Job Failed", message)
 
     def on_cancelled(self):
+        if self.multiple_mode.isChecked():
+            self.batch_dashboard.finish('Cancelled')
         self.status.setText("Job cancelled.")
 
     def confirm_discard(self):
@@ -535,11 +867,13 @@ class Studio(QMainWindow):
     def export_stl(self):
         if not self.export_button.isEnabled():
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Export Validated STL", str(self.export_directory / (self.export_name() + ".stl")), "STL (*.stl)")
-        if not path:
+        if self.multiple_mode.isChecked():
+            self.generate(False)
             return
         try:
-            destination = Path(path)
+            options = self.filename_options()
+            destination = NameAllocator(options['directory']).allocate(asdict(self.design()), options['auto'], options['template'])
+            destination.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(prefix=".tpms-", suffix=".tmp", dir=destination.parent)
             os.close(fd)
             try:
@@ -549,11 +883,23 @@ class Studio(QMainWindow):
                 Path(temporary).unlink(missing_ok=True)
             self.export_directory = destination.parent
             self.status.setText(f"STL exported · {destination}")
-        except OSError as error:
+            self.update_filename_preview()
+        except (OSError, ValueError) as error:
             QMessageBox.warning(self, "STL Export Failed", str(error))
 
     def export_excel(self):
         if not self.excel_button.isEnabled():
+            return
+        if self.multiple_mode.isChecked():
+            try:
+                self.logs.clear()
+                self.logs.show()
+                self.phase = 'Calculating and recording Excel results'
+                self.started = time.monotonic()
+                self.jobs.start_batch(self.variable_path, metrics=self.selected_results(), save_stl=False)
+            except (ValueError, RuntimeError, OSError) as error:
+                if not self.warn_excel_lock(error):
+                    QMessageBox.warning(self, 'Excel Export Failed', str(error))
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export Excel", str(self.export_directory / (self.export_name() + ".xlsx")), "Excel (*.xlsx)")
         if not path:

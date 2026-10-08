@@ -29,9 +29,12 @@ class Design:
     smooth: int = 0
     faces: int = 0
     side: str = "neg"
+    match_periodic_boundaries: bool = False
     custom_expression: str = DEFAULT_EXPRESSION
 
     def validate(self):
+        if type(self.match_periodic_boundaries) is not bool:
+            raise ValueError('Match Periodic Boundaries must be on or off.')
         if self.tpms not in SHAPES or self.kind not in ("sheet", "strut") or self.side not in ("neg", "pos"):
             raise ValueError("Invalid surface type, structure or region.")
         for name in ("nx", "ny", "nz", "res", "smooth", "faces"):

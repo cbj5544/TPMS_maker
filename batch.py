@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -43,7 +44,7 @@ COMMON_ARG_COLUMNS = (
     "tpms", "cell", "nx", "ny", "nz", "res", "rd", "level", "pad",
     "smooth", "faces", "stl_save", "stl_name", "stl_path", "result_out", "margin", "plate_top", "plate_top_overlap",
     "plate_bottom", "plate_bottom_overlap", "mc_sigma", "no_strict",
-    "keep_largest",
+    "keep_largest", "custom_expression", "match_periodic_boundaries",
 )
 COMMON_ARGS = set(COMMON_ARG_COLUMNS) | {"out"}
 SOLID_ONLY_COLUMNS = ("side",)
@@ -112,6 +113,8 @@ def planned_output(row: dict) -> str | None:
 def build_cmd(script: Path, row: dict) -> list[str]:
     cmd = [PY, str(script)]
     for key, value in row.items():
+        if key == 'custom_expression':
+            continue  # Custom formulas run through Studio's existing worker.
         if is_blank(value):
             continue
         if key in FLAG_ARGS:
@@ -125,7 +128,45 @@ def build_cmd(script: Path, row: dict) -> list[str]:
 
 
 def run_script(script: Path, row: dict, log, timeout: float | None) -> None:
-    cmd = build_cmd(script, row)
+    if row.get('tpms') == 'custom':
+        from dataclasses import fields
+        from studio.model import Design, atomic_json
+        supported = {field.name for field in fields(Design)}
+        values = {key: value for key, value in row.items() if key in supported and not is_blank(value)}
+        values['kind'] = 'sheet' if script == SHEET_SCRIPT else 'strut'
+        for key in ('nx', 'ny', 'nz', 'res', 'smooth', 'faces'):
+            if key in values:
+                if float(values[key]) != int(values[key]):
+                    raise ValueError(f'{key}: Enter an integer.')
+                values[key] = int(values[key])
+        design = Design.from_dict(values)
+        with tempfile.TemporaryDirectory(prefix='tpms-custom-batch-') as directory:
+            request = Path(directory) / 'request.json'
+            atomic_json(request, {'design': {field.name: getattr(design, field.name) for field in fields(Design)}, 'preview': False})
+            command = [PY, '-u', str(BASE / 'desktop.py'), '--worker', str(request)]
+            _run_script(script, row, log, timeout, command)
+            destination = planned_output(row)
+            if not destination:
+                if not is_blank(row.get('stl_save')) and not as_bool(row['stl_save']):
+                    return
+                raise ValueError('Custom batch rows require an output STL file name.')
+            path = resolved_output(destination)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+            fd, temporary = tempfile.mkstemp(prefix='.tpms-', suffix='.stl', dir=path.parent)
+            os.close(fd)
+            try:
+                shutil.copyfile(Path(directory) / 'model.stl', temporary)
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        return
+    _run_script(script, row, log, timeout)
+
+
+def _run_script(script: Path, row: dict, log, timeout: float | None, command=None) -> None:
+    cmd = command or build_cmd(script, row)
     line = "RUN: " + subprocess.list2cmdline(cmd)
     print(line)
     log.write(line + "\n")
@@ -223,6 +264,8 @@ def main() -> None:
                     help="스크립트 1회당 최대 실행 시간(초). 초과 시 강제 종료 후 실패 처리")
     ap.add_argument("--dry-run", action="store_true",
                     help="실행하지 않고 각 row에서 사용할 명령과 출력 파일만 검증")
+    ap.add_argument('--studio-defaults', action='store_true',
+                    help='Use Studio defaults for blank input cells')
     args = ap.parse_args()
 
     if not args.xlsx.exists():
@@ -232,6 +275,7 @@ def main() -> None:
 
     df = pd.read_excel(args.xlsx)
     df.columns = [str(column).strip() for column in df.columns]
+    df = df.loc[:, [not column.startswith('result_') or column in KNOWN_COLUMNS for column in df.columns]]
     if df.columns.duplicated().any():
         duplicates = df.columns[df.columns.duplicated()].tolist()
         raise ValueError(f"중복된 Excel 컬럼명이 있습니다: {duplicates}")
@@ -239,6 +283,16 @@ def main() -> None:
     unknown_columns = sorted(set(df.columns) - KNOWN_COLUMNS)
     if unknown_columns:
         raise ValueError(f"지원하지 않는 Excel 컬럼입니다: {unknown_columns}")
+
+    if args.studio_defaults:
+        from studio.batch_settings import studio_defaults
+        for key, default in studio_defaults().items():
+            if key not in KNOWN_COLUMNS:
+                continue
+            if key not in df:
+                df[key] = default
+            else:
+                df[key] = df[key].map(lambda value, fallback=default: fallback if is_blank(value) else value)
 
     targets = parse_rows_arg(args.rows, len(df))
 

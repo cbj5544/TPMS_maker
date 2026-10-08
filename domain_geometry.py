@@ -283,7 +283,11 @@ def inspect_periodic_boundaries(mesh, bounds, axes, tolerance=1e-5):
     return results
 
 
-def finish_domain_mesh(mesh, bounds, cell, margin, plate_bottom, plate_top, custom=False):
+def finish_domain_mesh(mesh, bounds, cell, margin, plate_bottom, plate_top, custom=False, match_periodic=False):
+    if not match_periodic:
+        mesh.metadata['clip_bounds'] = np.asarray(bounds).tolist()
+        mesh.metadata['periodic_axes'] = []
+        return mesh
     widths = np.diff(bounds,axis=0)[0]
     axes = [axis for axis in range(3) if abs(widths[axis]/cell-round(widths[axis]/cell))<1e-9
             and (axis!=2 or not (plate_top or plate_bottom))]

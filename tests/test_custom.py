@@ -66,7 +66,7 @@ class CustomUITests(unittest.TestCase):
         window = self.window
         window.advanced.show()
         self.app.processEvents()
-        scroll = window.findChild(QScrollArea)
+        scroll = window.findChild(QScrollArea, 'designSettingsScroll')
         self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
         for control in (window.controls["cell"], window.controls["nx"], window.controls["tpms"], window.presets):
             scroll.verticalScrollBar().setValue(0)

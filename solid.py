@@ -524,6 +524,8 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
                     help="최종 메쉬가 watertight가 아니어도 실패(exit 2) 대신 저장하고 계속")
     ap.add_argument("--debug-raw-exact", action="store_true",
                     help="run the expensive exact self-intersection check on raw marching-cubes mesh")
+    ap.add_argument('--match_periodic_boundaries', type=parse_bool, default=False,
+                    help='match opposite periodic boundary nodes and cap triangles (default: off)')
     ap.add_argument(
         "--keep_largest",
         type=int,
@@ -683,7 +685,7 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
                                 domain_bounds=physical_bounds, origin=grid_origin)
         from domain_geometry import finish_domain_mesh
         m = finish_domain_mesh(m, physical_bounds, args.cell, args.margin, args.plate_bottom, args.plate_top,
-                               custom=args.tpms == "custom")
+                               custom=args.tpms == "custom", match_periodic=args.match_periodic_boundaries)
         print(f"[Mesh:UNION] sigma={sigma_vox} eps={eps:.2e}")
         raw_status = log_mesh_status(
             "marching-cubes", m,

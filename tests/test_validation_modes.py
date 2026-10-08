@@ -10,6 +10,39 @@ from mesh_validation import inspect_mesh, postprocess_mesh, export_validated_stl
 
 
 class ValidationModesTests(unittest.TestCase):
+    def test_exact_separation_rejects_near_coplanar_false_positive(self):
+        from mesh_validation import _separated_by_triangle_plane
+        a = np.array([[-2.265625, -.22600388526916504, -4.921875],
+                      [-2.265625, -.078125, -4.773996353149414],
+                      [-2.273996114730835, -.078125, -4.765625]])
+        b = np.array([[-2.421875, -.234375, -4.773996353149414],
+                      [-2.273996114730835, -.234375, -4.921875],
+                      [-2.421875, -.22600388526916504, -4.765625]])
+        self.assertTrue(_separated_by_triangle_plane(a, b))
+        self.assertTrue(_separated_by_triangle_plane(a / 2, b / 2))
+
+    def test_exact_separation_keeps_crossings_contacts_and_coplanar_overlap(self):
+        from mesh_validation import _separated_by_triangle_plane
+        a = np.array([[0,0,0], [1,0,0], [0,1,0]], dtype=float)
+        for b in (a.copy(), np.array([[.2,.2,0],[2,3,1],[3,2,1]]),
+                  np.array([[.2,.2,-1],[.2,.2,1],[.5,.5,1]])):
+            self.assertFalse(_separated_by_triangle_plane(a, b))
+        b = a.copy()
+        b[:, 2] = 1e-20
+        self.assertTrue(_separated_by_triangle_plane(a, b))
+
+    def test_strict_export_still_blocks_actual_crossing_solids(self):
+        first = trimesh.creation.box()
+        second = trimesh.creation.box()
+        second.apply_translation([.25, .25, .25])
+        crossing = trimesh.util.concatenate([first, second])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'crossing.stl'
+            with self.assertRaisesRegex(RuntimeError, 'self-intersecting'):
+                export_validated_stl(crossing, path)
+            self.assertFalse(path.exists())
+            self.assertFalse(list(Path(directory).glob('*.tmp.stl')))
+
     def test_engine_runs_exact_check_only_on_saved_final_stl(self):
         import contextlib,io,solid
         from studio.model import Design

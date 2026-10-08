@@ -64,7 +64,8 @@ Camera, section and edge-display changes only update shader uniforms. They do no
 OpenGL 2.1+ is required. RTX 5060 Laptop GPU testing with 48,224 triangles measured about 1.5 ms median frame time; generation/validation time is separate.
 
 Results are held in a temporary directory until exit. Export needed files before closing.
-The legacy `TPMS_UI.bat` and `run_batch.bat` remain available; the Studio has no batch editing tab yet.
+Studio supports multiple-design inputs and records selected results in `variable.xlsx`.
+The legacy batch CLI remains available through `run_batch.bat`.
 
 ### Development
 
@@ -81,10 +82,54 @@ Test with `.venv/Scripts/python.exe -m unittest discover -s tests -v`.
 The engine API remains `main(argv=None, result_callback=None)` for CLI compatibility.
 References: [Qt QProcess](https://doc.qt.io/qtforpython-6/PySide6/QtCore/QProcess.html), [QOpenGLWidget](https://doc.qt.io/qt-6/qopenglwidget.html).
 
-## 기존 Excel 일괄 생성
+## Variable names and units
+
+New Studio project settings and Excel columns use the same public names.
+Existing project keys, workbook headers and CLI arguments remain readable.
+Existing input columns are preserved; newly added columns use the public names.
+No existing workbook is rewritten merely by opening Studio. Obsolete storage
+columns are removed when Studio appends inputs or records results. The STL
+save folder and filename are controlled by the export settings in Studio;
+they are not design variables or result columns. `result_output_stl` is no
+longer recorded. The legacy CLI still accepts explicit output arguments.
+
+| Input name | Meaning / unit |
+|---|---|
+| `surface_type` | Surface code: `g`, `d`, `p`, `i`, `n`, `custom` |
+| `structure_type` | `sheet`, `strut`; batch also accepts `both` |
+| `cell_size_mm` | Unit cell size, mm |
+| `cell_count_x`, `cell_count_y`, `cell_count_z` | Cell counts |
+| `target_relative_density` | Core voxel relative density, fraction 0–1 |
+| `resolution_per_cell` | Samples per cell edge |
+| `top_plate_thickness_mm`, `bottom_plate_thickness_mm` | Plate thickness, mm |
+| `top_plate_overlap_mm`, `bottom_plate_overlap_mm` | Plate overlap, mm |
+| `margin_mm` | User margin, mm |
+| `smoothing_iterations` | Smoothing iteration count |
+| `target_triangle_count` | Requested triangle target; currently skipped to preserve boundaries |
+| `strut_region` | `neg` / `pos` |
+
+Results use `achieved_relative_density`, `triangle_count`, `mesh_area_mm2`,
+`mesh_volume_mm3`, `core_envelope_volume_mm3`, and `specific_surface_area_per_mm`.
+Specific surface area is mesh area / core envelope volume. Mesh area and volume
+include plates and margins. `mesh_volume_ratio` is mesh volume / core envelope
+volume, stored as a fraction and displayed as a percentage.
+`relative_density_error_pp` is the absolute density difference × 100, in
+percentage points. A target of 20% and achieved density of 21% gives 1 pp.
+Single and multiple exports use identical units. Relative density cells are
+stored as fractions with Excel percentage formatting in Studio exports.
+Multiple results are prefixed with `result_`; when generating both structures,
+use `result_sheet_` and `result_strut_`. Previous geometry result columns remain intact;
+obsolete path and filename columns are removed on the next Studio write.
+Legacy CLI result exports convert old result column names and density error
+units when appending; conflicting aliases stop the write to preserve the file.
+
+## 기존 Excel 일괄 생성 (호환용 변수명)
 
 `variable.xlsx`의 각 행을 읽어 Sheet 또는 Solid TPMS STL을 생성하는 도구입니다.
-생성 결과와 형상 지표는 `Sheet result.xlsx` 또는 `Solid result.xlsx`에 누적됩니다.
+Studio의 다중 생성 결과와 형상 지표는 `variable.xlsx`의 해당 입력 행에 기록됩니다.
+단일 생성 결과는 **Export Excel**에서 선택한 파일로 저장됩니다.
+`Sheet result.xlsx`와 `Solid result.xlsx`는 사용하지 않습니다.
+호환용 CLI를 직접 실행하면 기본적으로 `out/result.xlsx`에 결과를 저장합니다.
 
 ## 개발환경 구축
 

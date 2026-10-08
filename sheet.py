@@ -714,7 +714,6 @@ def append_sheet_result_excel(
         "plate_bottom_overlap_mm": args.plate_bottom_overlap,
         "faces_target": args.faces,
         "smooth_iters": args.smooth,
-        "output_stl": None if out_path is None else str(out_path),
         "tpms_area": tpms_area,
         "tpms_volume": tpms_volume,
         "original_volume": original_volume,
@@ -725,6 +724,9 @@ def append_sheet_result_excel(
         "is_volume": is_volume,
     }
 
+    from variable_names import public_results, public_result_frame
+    row.pop("faces", None)  # Legacy input target, not an actual mesh triangle count.
+    row = public_results(row)
     selected_columns = selected_result_columns(ALL_RESULT_COLUMNS)
     if not selected_columns:
         raise ValueError("No output columns are selected in output_columns.json")
@@ -734,7 +736,7 @@ def append_sheet_result_excel(
     )
 
     if result_path.exists():
-        df_old = pd.read_excel(result_path).reindex(columns=selected_columns)
+        df_old = public_result_frame(pd.read_excel(result_path)).reindex(columns=selected_columns)
         df_all = pd.concat([df_old, df_new], ignore_index=True)
     else:
         df_all = df_new

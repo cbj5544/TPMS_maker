@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLabel, QPushButton,
                               QTableWidget, QTableWidgetItem, QAbstractItemView, QPlainTextEdit, QHeaderView)
 from .batch_settings import workbook_columns, studio_defaults
 from .model import SHAPES
+from variable_names import is_storage_column
 
 
 class BatchDashboard(QWidget):
@@ -29,7 +30,7 @@ class BatchDashboard(QWidget):
         self.refresh_button = QPushButton('Refresh Excel List')
         layout.addWidget(self.refresh_button)
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(['Excel Row', 'Surface', 'Structure', 'Cell (mm)', 'Density (%)', 'STL / Results', 'Status'])
+        self.table.setHorizontalHeaderLabels(['Excel Row', 'Surface', 'Structure Type', 'Cell (mm)', 'Relative Density (%)', 'STL / Results', 'Status'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -63,7 +64,8 @@ class BatchDashboard(QWidget):
                 defaults = studio_defaults()
                 for number, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), 2):
                     values = {key: row[index-1] for index, key in columns.items()
-                              if not key.startswith('result_') and row[index-1] is not None}
+                              if not key.startswith('result_') and not is_storage_column(key)
+                              and row[index-1] is not None}
                     if not values:
                         continue
                     values = {**defaults, **values}

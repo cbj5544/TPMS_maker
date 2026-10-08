@@ -112,7 +112,7 @@ class CustomUITests(unittest.TestCase):
             try:
                 self.assertEqual(workbook.sheetnames, ["Design Settings", "Results", "Mesh Validation"])
                 rows = dict(workbook["Design Settings"].iter_rows(min_row=2, values_only=True))
-                self.assertEqual(rows["kind"], "strut")
+                self.assertEqual(rows["structure_type"], "strut")
                 self.assertEqual(rows["custom_expression"], DEFAULT_EXPRESSION)
             finally:
                 workbook.close()

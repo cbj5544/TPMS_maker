@@ -32,6 +32,7 @@ from pathlib import Path
 
 import pandas as pd
 from tpms_defaults import COMMON_DEFAULTS
+from variable_names import input_key
 
 PY = sys.executable
 BASE = Path(__file__).resolve().parent
@@ -233,11 +234,11 @@ def parse_rows_arg(spec: str | None, n: int) -> list[int]:
 def scripts_for_type(run_type: str) -> list[Path]:
     if run_type == "sheet":
         return [SHEET_SCRIPT]
-    if run_type == "solid":
+    if run_type in ("solid", "strut"):
         return [SOLID_SCRIPT]
     if run_type == "both":
         return [SHEET_SCRIPT, SOLID_SCRIPT]
-    raise ValueError(f"type must be 'sheet', 'solid', or 'both', but got '{run_type}'")
+    raise ValueError(f"structure_type must be 'sheet', 'strut', or 'both', but got '{run_type}'")
 
 
 def resolved_output(value: str) -> Path:
@@ -274,7 +275,7 @@ def main() -> None:
         raise ValueError("--timeout must be > 0")
 
     df = pd.read_excel(args.xlsx)
-    df.columns = [str(column).strip() for column in df.columns]
+    df.columns = [input_key(str(column).strip()) for column in df.columns]
     df = df.loc[:, [not column.startswith('result_') or column in KNOWN_COLUMNS for column in df.columns]]
     if df.columns.duplicated().any():
         duplicates = df.columns[df.columns.duplicated()].tolist()

@@ -7,29 +7,29 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from uuid import uuid4
 
 from openpyxl import Workbook, load_workbook
 from .model import Design, SHAPES
+from variable_names import INPUT_NAMES, input_key, internal_inputs, is_storage_column
 
 MAX_COMBINATIONS = 10000
 # key, displayed name, kind, input hint
 VARIABLES = (
     ('tpms', 'Surface Type', 'surface', 'Gyroid, Diamond'),
-    ('kind', 'Structure', 'structure', 'Sheet, Strut'),
+    ('kind', 'Structure Type', 'structure', 'Sheet, Strut'),
     ('cell', 'Cell Size (mm)', 'number', '2.5, 5.0'),
     ('nx', 'Cells along X', 'integer', '1, 2'),
     ('ny', 'Cells along Y', 'integer', '1, 2'),
     ('nz', 'Cells along Z', 'integer', '1, 2'),
-    ('rd', 'Target Density (%)', 'number', 'range(20, 10, 40)'),
-    ('res', 'Resolution / Cell', 'integer', '32, 64'),
-    ('plate_top', 'Top Plate (mm)', 'number', '0, 1'),
-    ('plate_top_overlap', 'Top Overlap (mm)', 'number', '0, 0.1'),
-    ('plate_bottom', 'Bottom Plate (mm)', 'number', '0, 1'),
-    ('plate_bottom_overlap', 'Bottom Overlap (mm)', 'number', '0, 0.1'),
+    ('rd', 'Target Relative Density (%)', 'number', 'range(20, 10, 40)'),
+    ('res', 'Resolution per Cell', 'integer', '32, 64'),
+    ('plate_top', 'Top Plate Thickness (mm)', 'number', '0, 1'),
+    ('plate_top_overlap', 'Top Plate Overlap (mm)', 'number', '0, 0.1'),
+    ('plate_bottom', 'Bottom Plate Thickness (mm)', 'number', '0, 1'),
+    ('plate_bottom_overlap', 'Bottom Plate Overlap (mm)', 'number', '0, 0.1'),
     ('margin', 'Margin (mm)', 'number', '0, 0.5'),
     ('smooth', 'Smoothing Steps', 'integer', '0, 1'),
-    ('faces', 'Target Triangles', 'integer', '0, 5000'),
+    ('faces', 'Target Triangle Count', 'integer', '0, 5000'),
     ('side', 'Strut Region', 'region', 'neg, pos'),
     ('custom_expression', 'Custom Expression', 'expression', 'One formula; uses the default if omitted'),
 )
@@ -153,7 +153,7 @@ def workbook_columns(sheet):
     columns = {}
     blanks = []
     for index, cell in enumerate(next(sheet.iter_rows(min_row=1, max_row=1), ()), 1):
-        name = str(cell.value).strip() if cell.value is not None else ''
+        name = input_key(str(cell.value).strip()) if cell.value is not None else ''
         if not name:
             blanks.append(index)
         elif name in columns.values():
@@ -169,28 +169,43 @@ def workbook_columns(sheet):
     return columns
 
 
+def remove_storage_columns(sheet):
+    """Remove only obsolete storage columns; retain every other cell and sheet."""
+    indexes = [cell.column for cell in sheet[1] if is_storage_column(cell.value)]
+    for index in reversed(indexes):
+        sheet.delete_cols(index)
+    return len(indexes)
+
+
 def append_rows(path, rows):
     path = Path(path)
+    rows = [{key: value for key, value in internal_inputs(row).items()
+             if not is_storage_column(key)} for row in rows]
     workbook = load_workbook(path) if path.exists() else Workbook()
     try:
         sheet = workbook.worksheets[0]
+        remove_storage_columns(sheet)
         columns = workbook_columns(sheet)
         headers = [columns.get(index) for index in range(1, max(columns, default=0) + 1)]
-        additions = list(dict.fromkeys(key for row in rows for key in row)) + ['stl_name', 'stl_path']
+        additions = list(dict.fromkeys(key for row in rows for key in row))
         for key in additions:
             if key not in headers:
                 headers.append(key)
-                sheet.cell(1, len(headers), key)
-                sheet.column_dimensions[sheet.cell(1, len(headers)).column_letter].width = 20
+                name = INPUT_NAMES.get(key, key)
+                sheet.cell(1, len(headers), name)
+                sheet.column_dimensions[sheet.cell(1, len(headers)).column_letter].width = max(20, len(name) + 2)
         last = max((i for i, row in enumerate(sheet.iter_rows(values_only=True), 1)
                     if any(value is not None for value in row)), default=1)
-        token = uuid4().hex[:10]
         for index, row in enumerate(rows, 1):
-            values = {**row, 'stl_name': f'studio_{token}_{index:04d}.stl',
-                      'stl_path': str(path.parent / 'out')}
+            values = row
             for column, key in enumerate(headers, 1):
                 if key is not None:
-                    sheet.cell(last + index, column, values.get(key))
+                    value = values.get(key)
+                    if key == 'type' and value == 'solid':
+                        value = 'strut'
+                    cell = sheet.cell(last + index, column, value)
+                    if key == 'rd':
+                        cell.number_format = '0.00%'
         _save_atomic(workbook, path)
         return len(rows)
     except Exception:

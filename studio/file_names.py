@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 from .batch_settings import VARIABLES, studio_defaults
 from .model import SHAPES
+from variable_names import INPUT_NAMES, internal_inputs
 
 NAME_FIELDS = [(key, title) for key, title, _, _ in VARIABLES if key != 'custom_expression']
 ALIASES = {}
@@ -11,7 +12,21 @@ for key, title in NAME_FIELDS:
         ALIASES[' '.join(alias.lower().split())] = key
 
 
+# Accept both canonical and previously used filename tokens.
+for key, public in INPUT_NAMES.items():
+    ALIASES[public] = 'kind' if key == 'type' else key
+ALIASES['structure'] = 'kind'
+ALIASES['target density'] = 'rd'
+ALIASES['target density (%)'] = 'rd'
+ALIASES['resolution / cell'] = 'res'
+for old_title, key in [('Top Plate', 'plate_top'), ('Bottom Plate', 'plate_bottom'),
+                       ('Top Overlap', 'plate_top_overlap'), ('Bottom Overlap', 'plate_bottom_overlap'),
+                       ('Target Triangles', 'faces')]:
+    ALIASES[old_title.lower()] = key
+    ALIASES[(old_title + ' (mm)').lower()] = key
+
 def render_name(template, inputs, role=None):
+    inputs = internal_inputs(inputs)
     values = {**studio_defaults(), **inputs}
     def token(match):
         alias = ' '.join(match.group(1).lower().split())

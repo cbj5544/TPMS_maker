@@ -1,10 +1,9 @@
 {
   "columns": [
-    "cell_mm",
-    "cell",
-    "rd",
-    "tpms_area",
-    "tpms_volume",
-    "specific_surface_area"
+    "cell_size_mm",
+    "target_relative_density",
+    "mesh_area_mm2",
+    "mesh_volume_mm3",
+    "specific_surface_area_per_mm"
   ]
 }

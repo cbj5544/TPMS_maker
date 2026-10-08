@@ -195,12 +195,12 @@ class Studio(QMainWindow):
         form.setSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.add_combo(form, "tpms", "Surface Type", [(name, key) for key, name in SHAPES.items()])
-        self.add_combo(form, "kind", "Structure", [("Sheet", "sheet"), ("Strut", "strut")])
+        self.add_combo(form, "kind", "Structure Type", [("Sheet", "sheet"), ("Strut", "strut")])
         self.add_number(form, "cell", "Cell Size", 0.1, 1000, 5, " mm", 2)
         for axis in ("x", "y", "z"):
             self.add_number(form, "n" + axis, f"Cells along {axis.upper()}", 1, 12, 2)
-        self.add_number(form, "rd", "Target Density", 1, 99, 40, " %", 1)
-        self.add_number(form, "res", "Resolution / Cell", 16, 192, 32)
+        self.add_number(form, "rd", "Target Relative Density", 1, 99, 40, " %", 1)
+        self.add_number(form, "res", "Resolution per Cell", 16, 192, 32)
         self.controls["res"].setToolTip("Start with 32. High resolution can require several minutes for generation and intersection checks.")
         body.addLayout(form)
         self.custom_panel = QWidget()
@@ -232,10 +232,10 @@ class Studio(QMainWindow):
         advanced_form = QFormLayout(self.advanced)
         advanced_form.setContentsMargins(0, 0, 0, 0)
         advanced_form.setSpacing(10)
-        for key, text in [("plate_top", "Top Plate"), ("plate_top_overlap", "Top Overlap"), ("plate_bottom", "Bottom Plate"), ("plate_bottom_overlap", "Bottom Overlap"), ("margin", "Margin")]:
+        for key, text in [("plate_top", "Top Plate Thickness"), ("plate_top_overlap", "Top Plate Overlap"), ("plate_bottom", "Bottom Plate Thickness"), ("plate_bottom_overlap", "Bottom Plate Overlap"), ("margin", "Margin")]:
             self.add_number(advanced_form, key, text, 0, 100, 0, " mm", 2)
         self.add_number(advanced_form, "smooth", "Smoothing Steps", 0, 5, 0)
-        self.add_number(advanced_form, "faces", "Target Triangles", 0, 2_000_000, 0)
+        self.add_number(advanced_form, "faces", "Target Triangle Count", 0, 2_000_000, 0)
         self.controls["faces"].setSingleStep(5000)
         self.controls["faces"].setSpecialValueText("No reduction")
         self.add_combo(advanced_form, "side", "Strut Region", [("Negative (neg)", "neg"), ("Positive (pos)", "pos")])
@@ -308,14 +308,14 @@ class Studio(QMainWindow):
         single_results_layout = QVBoxLayout(self.single_results)
         single_results_layout.setContentsMargins(0, 0, 0, 0)
         self.metrics = {}
-        for key, title in [("rd", "Achieved Density · Core Voxels"), ("volume", "Mesh Volume"), ("area", "Mesh Surface Area"), ("faces", "Triangles")]:
+        for key, title in [("rd", "Achieved Relative Density · Core Voxels"), ("volume", "Mesh Volume"), ("area", "Surface Area"), ("faces", "Triangle Count")]:
             single_results_layout.addWidget(label(title, "muted"))
             self.metrics[key] = label("—", "metric")
             single_results_layout.addWidget(self.metrics[key])
         self.validation_label = label("Awaiting mesh validation", "muted")
         self.validation_label.setWordWrap(True)
         single_results_layout.addWidget(self.validation_label)
-        note = label("Density uses the core only. Mesh volume and area include plates and margins.", "muted")
+        note = label("Relative density uses the core only. Mesh volume and area include plates and margins.", "muted")
         note.setWordWrap(True)
         single_results_layout.addWidget(note)
         results_scroll = QScrollArea()
@@ -419,7 +419,7 @@ class Studio(QMainWindow):
         row = QHBoxLayout()
         self.save_folder = QLineEdit()
         self.save_folder.setPlaceholderText('Choose an STL save folder')
-        self.save_folder.setToolTip('Destination folder for STL files; overrides Excel STL paths for this export.')
+        self.save_folder.setToolTip('Destination folder for this STL export.')
         self.save_folder.textChanged.connect(self.update_filename_preview)
         row.addWidget(self.save_folder, 1)
         browse = button('…', self.browse_save_folder)
@@ -432,7 +432,7 @@ class Studio(QMainWindow):
         self.auto_name.setChecked(True)
         self.auto_name.setToolTip('tpms1.stl, tpms2.stl, …; numbering continues after existing files.')
         body.addWidget(self.auto_name)
-        self.name_template = QLineEdit('[Cell Size (mm)]([Target Density (%)])')
+        self.name_template = QLineEdit('[Cell Size (mm)]([Target Relative Density (%)])')
         self.name_template.setEnabled(False)
         self.name_template.textChanged.connect(self.update_filename_preview)
         body.addWidget(self.name_template)
@@ -780,7 +780,7 @@ class Studio(QMainWindow):
             validation = report["validation"]
             intersection = ("✓ No self-intersections" if validation.get("self_intersection") is False
                             else "Self-intersections: not checked\nGenerate Final for full validation.")
-            self.validation_label.setText(f"✓ Watertight · Valid volume\n{intersection}\nComponents: {validation['components']}\nDensity error: {report['rd_abs_error'] * 100:.3f} pp")
+            self.validation_label.setText(f"✓ Watertight · Valid volume\n{intersection}\nComponents: {validation['components']}\nRelative density error: {report['rd_abs_error'] * 100:.3f} pp")
             periodic = report.get("periodic_boundaries", {})
             matched = [axis for axis,item in periodic.items() if item["matched"]]
             periodic_text = (", ".join(matched) if matched else "not verified") if report['effective'].get('match_periodic_boundaries', False) else 'off'
@@ -911,13 +911,21 @@ class Studio(QMainWindow):
             settings = book.active
             settings.title = "Design Settings"
             settings.append(["Property", "Value"])
-            for key, value in self.report["effective"].items():
+            from variable_names import public_inputs
+            for_public = public_inputs(self.report["effective"])
+            # Export public settings once, retaining the worker engine keys internally.
+            for key, value in for_public.items():
                 settings.append([key, value])
+                if key == "target_relative_density":
+                    settings.cell(settings.max_row, 2).number_format = "0.00%"
             metrics = book.create_sheet("Results")
             metrics.append(["Property", "Value"])
-            for key, value in self.report.items():
+            from variable_names import public_results
+            for key, value in public_results(self.report).items():
                 if not isinstance(value, (list, dict)):
                     metrics.append([key, value])
+                    if key in ("target_relative_density", "achieved_relative_density", "mesh_volume_ratio"):
+                        metrics.cell(metrics.max_row, 2).number_format = "0.00%"
             checks = book.create_sheet("Mesh Validation")
             checks.append(["Property", "Value"])
             for key, value in self.report["validation"].items():

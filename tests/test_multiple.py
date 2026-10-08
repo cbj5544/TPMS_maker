@@ -53,7 +53,8 @@ class MultipleTests(unittest.TestCase):
             self.assertTrue(all(row['plate_top'] is None for row in rows[1:]))
             self.assertEqual(rows[-1]['cell'], None)
             self.assertEqual(book['Notes']['A1'].value, 'Keep me')
-            self.assertEqual(len({row['stl_name'] for row in rows[1:]}), 7)
+            self.assertNotIn('stl_name', headers)
+            self.assertNotIn('stl_path', headers)
             book.close()
             reset_rows(path)
             book = load_workbook(path)
@@ -65,7 +66,7 @@ class MultipleTests(unittest.TestCase):
             append_rows(path, combination_rows({'nx': '1, 2'}))
             book = load_workbook(path)
             sheet = book.worksheets[0]
-            self.assertEqual([cell.value for cell in sheet[1]], ['nx', 'type', 'stl_name', 'stl_path'])
+            self.assertEqual([cell.value for cell in sheet[1]], ['cell_count_x', 'structure_type'])
             self.assertEqual(sheet.max_row, 3)
             self.assertEqual([sheet.cell(row, 1).value for row in (2, 3)], [1, 2])
             self.assertEqual(book['Notes']['A1'].value, 'Keep me')
@@ -87,7 +88,7 @@ class MultipleTests(unittest.TestCase):
             self.assertIn('--plate_top 0', command)
             self.assertIn('--res 32', command)
             self.assertIn('--nx 2', command)
-            self.assertIn('chosen-results.xlsx', command)
+            self.assertNotIn('chosen-results.xlsx', command)
             self.assertEqual(path.read_bytes(), original)
 
 

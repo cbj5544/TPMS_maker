@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 from .formula import DEFAULT_EXPRESSION, parse_expression
+from variable_names import internal_inputs, public_inputs
 
 SHAPES = {"g": "Gyroid", "d": "Diamond", "p": "Primitive", "i": "IWP", "n": "Neovius", "custom": "Custom"}
 MAX_VOXELS = 24_000_000
@@ -96,7 +97,7 @@ class Design:
     def from_dict(cls, values):
         if not isinstance(values, dict):
             raise ValueError("Design settings must be a JSON object.")
-        values = dict(values)
+        values = internal_inputs(values, project=True)
         if values.get("kind") == "solid":
             values["kind"] = "strut"  # Read projects saved before the terminology update.
         unknown = set(values) - {f.name for f in fields(cls)}
@@ -119,7 +120,7 @@ def atomic_json(path, data):
 
 def save_project(path, design):
     design.validate()
-    atomic_json(path, {"format": "tpms-studio", "version": 1, "design": asdict(design)})
+    atomic_json(path, {"format": "tpms-studio", "version": 1, "design": public_inputs(asdict(design))})
 
 
 def load_project(path):

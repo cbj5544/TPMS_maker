@@ -8,17 +8,19 @@ import tempfile
 
 from openpyxl import load_workbook
 from .model import atomic_json
-from .batch_settings import _save_atomic, studio_defaults, workbook_columns, ensure_workbook_writable
+from variable_names import RESULT_NAMES, public_results, is_storage_column
+from .batch_settings import (_save_atomic, studio_defaults, workbook_columns,
+                             ensure_workbook_writable, remove_storage_columns)
 
 RESULT_FIELDS = (
-    ('achieved_rd', 'Achieved Density (%)'),
+    ('achieved_rd', 'Achieved Relative Density (%)'),
     ('tpms_volume', 'Mesh Volume (mm³)'),
     ('tpms_area', 'Surface Area (mm²)'),
-    ('faces', 'Triangles'),
+    ('faces', 'Triangle Count'),
     ('original_volume', 'Core Envelope Volume (mm³)'),
     ('specific_surface_area', 'Specific Surface Area (1/mm)'),
     ('mesh_volume_ratio', 'Mesh Volume Ratio (%)'),
-    ('rd_abs_error', 'Density Error (percentage points)'),
+    ('rd_abs_error', 'Relative Density Error (pp)'),
     ('sheet_thickness_mm', 'Sheet Thickness (mm)'),
     ('level', 'Level'),
     ('watertight', 'Watertight'),
@@ -32,6 +34,8 @@ def progress_event(**values):
 
 
 def result_column(metric, role, both=False):
+    metric = RESULT_NAMES.get(metric, metric)
+    role = 'strut' if role == 'solid' else role
     return f'result_{role}_{metric}' if both else f'result_{metric}'
 
 
@@ -42,16 +46,19 @@ def record_results(path, row_number, values, expected):
     book = load_workbook(path)
     try:
         sheet = book.worksheets[0]
+        remove_storage_columns(sheet)
         columns = workbook_columns(sheet)
         headers = [columns.get(index) for index in range(1, max(columns, default=0) + 1)]
         for key, value in values.items():
+            if is_storage_column(key):
+                continue
             if key not in headers:
                 headers.append(key)
                 sheet.cell(1, len(headers), key)
                 sheet.column_dimensions[sheet.cell(1, len(headers)).column_letter].width = 25
             cell = sheet.cell(row_number, headers.index(key) + 1)
             cell.value = value
-            if key.endswith(('achieved_rd', 'mesh_volume_ratio')):
+            if key.endswith(('achieved_rd', 'achieved_relative_density', 'mesh_volume_ratio')):
                 cell.number_format = '0.00%'
             elif isinstance(value, float):
                 cell.number_format = '0.0000'
@@ -93,7 +100,7 @@ def calculate_row(request_path):
     result['sheet_thickness_mm'] = result.pop('w_mm', None)
     result['level'] = result.pop('level_value', None)
     result['mesh_volume_ratio'] = result['tpms_volume'] / result['original_volume']
-    result['rd_abs_error'] = abs(result['achieved_rd'] - float(row['rd'])) * 100
+    result['rd_abs_error'] = abs(result['achieved_rd'] - float(row['rd']))
     # Engine callback values can contain NumPy scalar types.
     result = {key: bool(value) if key in ('watertight', 'is_volume') else
               int(value) if key == 'faces' else float(value) if value is not None else None
@@ -120,7 +127,8 @@ def run_request(request_path):
             raise ValueError(f'Unsupported input columns: {sorted(unknown)}')
         entries = [(number, {key: values[index - 1] for index, key in columns.items()}) for number, values in
                    enumerate(sheet.iter_rows(min_row=2, values_only=True), 2)
-                   if any(values[index - 1] is not None for index, key in columns.items() if not key.startswith('result_'))]
+                   if any(values[index - 1] is not None for index, key in columns.items()
+                          if not key.startswith('result_') and not is_storage_column(key))]
     finally:
         book.close()
     if not entries:
@@ -135,7 +143,8 @@ def run_request(request_path):
         from .file_names import NameAllocator
         allocator = NameAllocator(naming['directory'])
     for number, raw in entries:
-        inputs = {key: value for key, value in raw.items() if key in batch.KNOWN_COLUMNS and not batch.is_blank(value)}
+        inputs = {key: value for key, value in raw.items()
+                  if key in batch.KNOWN_COLUMNS and not is_storage_column(key) and not batch.is_blank(value)}
         inputs = {**{key: value for key, value in defaults.items() if key in batch.KNOWN_COLUMNS}, **inputs}
         run_type = str(inputs.pop('type')).lower()
         for script in batch.scripts_for_type(run_type):
@@ -144,7 +153,7 @@ def run_request(request_path):
             output = batch.planned_output(prepared)
             destination = batch.resolved_output(output) if output else path.parent / 'out' / f'row_{number:04d}_{role}.stl'
             key = os.path.normcase(str(destination))
-            save = request['save_stl'] and (batch.is_blank(prepared.get('stl_save')) or batch.as_bool(prepared['stl_save']))
+            save = request['save_stl']
             if allocator and save:
                 destination = allocator.allocate(inputs, naming['auto'], naming['template'], role)
                 key = os.path.normcase(str(destination))
@@ -174,9 +183,8 @@ def run_request(request_path):
                            '--batch-row', str(row_request)]
                 subprocess.run(command, check=True, cwd=path.parent)
                 metrics = json.loads(row_request.with_name('metrics.json').read_text(encoding='utf-8'))
-                values = {result_column(key, role, both): metrics.get(key) for key in selected}
-                if save:
-                    values[result_column('output_stl', role, both)] = str(destination)
+                public_metrics = public_results(metrics)
+                values = {result_column(key, role, both): public_metrics.get(RESULT_NAMES.get(key, key)) for key in selected}
                 expected = record_results(path, number, values, expected)
             print(f'[OK] Excel row {number}: selected results recorded' + (f'; STL: {destination}' if save else ''), flush=True)
             progress_event(event='state', job=job_id, state='Completed')

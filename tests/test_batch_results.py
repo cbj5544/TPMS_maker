@@ -121,8 +121,8 @@ class BatchResultTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), edited)
 
     def test_both_keeps_sheet_and_solid_results_separate(self):
-        self.assertEqual(result_column('tpms_area', 'sheet', True), 'result_sheet_tpms_area')
-        self.assertEqual(result_column('tpms_area', 'solid', True), 'result_solid_tpms_area')
+        self.assertEqual(result_column('tpms_area', 'sheet', True), 'result_sheet_mesh_area_mm2')
+        self.assertEqual(result_column('tpms_area', 'solid', True), 'result_strut_mesh_area_mm2')
 
 
 if __name__ == '__main__':

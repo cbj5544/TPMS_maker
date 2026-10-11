@@ -427,6 +427,53 @@ def postprocess_mesh(
     return fallback
 
 
+class MeshValidationError(RuntimeError):
+    """A geometric validation failure that regeneration may resolve."""
+
+
+def generate_validated_mesh(build_candidate, attempts, bounds, output_path=None,
+                            strict=True, check_self_intersection=True):
+    """Retry generation through final validation, publishing only an accepted STL.
+
+    build_candidate reruns clipping and the requested periodic matching each time.
+    I/O errors are not geometry failures and must not trigger regeneration.
+    """
+    for index, parameters in enumerate(attempts):
+        last = index == len(attempts) - 1
+        print(f"[Generation attempt {index + 1}/{len(attempts)}] parameters={parameters}")
+        mesh, basic_status = build_candidate(*parameters)
+        if not basic_status.valid and not last:
+            print("[Retry] Basic validation failed: " + "; ".join(basic_status.reasons))
+            continue
+        if not basic_status.valid and strict:
+            raise MeshValidationError("Mesh validation failed: " + "; ".join(basic_status.reasons))
+
+        center = mesh.bounds.mean(axis=0)
+        mesh.apply_translation(-center)
+        mesh.metadata["clip_bounds"] = (np.asarray(bounds) - center).tolist()
+        try:
+            if output_path is not None:
+                mesh, status = export_validated_stl(
+                    mesh, output_path, strict=strict or not last,
+                    check_self_intersection=check_self_intersection)
+            else:
+                status = log_mesh_status("final-unsaved", mesh,
+                                         check_self_intersection=check_self_intersection)
+                if not status.valid and (strict or not last):
+                    raise MeshValidationError("Mesh validation failed: " + "; ".join(status.reasons))
+        except MeshValidationError as error:
+            print(f"[Attempt rejected] {error}")
+            if last:
+                raise
+            print("[Retry] Regenerating with the next smoothing/epsilon settings.")
+            continue
+
+        label = "Final validation" if check_self_intersection else "Preview/basic validation"
+        print(f"[{label}] {'valid' if status.valid else 'invalid'}")
+        return mesh, status
+    raise ValueError("At least one generation attempt is required")
+
+
 def export_validated_stl(
     mesh: trimesh.Trimesh,
     output_path,
@@ -449,11 +496,11 @@ def export_validated_stl(
                                                   tolerance=max(1e-6,float(np.max(reloaded.extents))*1e-6))
             reloaded.metadata["periodic_boundaries"] = periodic
             if any(not item["matched"] for item in periodic.values()):
-                raise RuntimeError("Serialized STL periodic boundaries do not match")
+                raise MeshValidationError("Serialized STL periodic boundaries do not match")
             print(f"[Periodic STL] {periodic}", flush=True)
         status = log_mesh_status("stl-roundtrip", reloaded, check_self_intersection=check_self_intersection)
         if strict and not status.valid:
-            raise RuntimeError(
+            raise MeshValidationError(
                 "serialized STL failed strict validation: "
                 + "; ".join(status.reasons)
             )

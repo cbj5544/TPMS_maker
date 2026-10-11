@@ -12,7 +12,7 @@ from scipy import ndimage as ndi
 from output_columns import ALL_RESULT_COLUMNS, input_result_values, resolve_result_path, selected_result_columns
 from tpms_defaults import COMMON_DEFAULTS, build_stl_output, parse_bool
 from mesh_validation import (
-    export_validated_stl,
+    generate_validated_mesh,
     log_mesh_status,
     postprocess_mesh as validated_postprocess_mesh,
     repair_mesh_basic as conservative_repair_mesh_basic,
@@ -708,48 +708,19 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
         (float(args.mc_sigma) + 0.4, 1e-3),
         (float(args.mc_sigma) + 0.8, 1e-2),
     ]
-    mesh_pp = None
-    for k, (sig, esc) in enumerate(attempts):
-        if k > 0:
-            print(f"[Retry {k}] mesh validation failed; retrying with sigma={sig}, eps_scale={esc}")
-        mesh_pp, final_status = extract_and_post(sdf_union_mm, sig, esc)
-        if final_status.valid:
-            break
-
-    print("[Final validation] " + ("valid" if final_status.valid else "invalid"))
-    if not final_status.valid:
-        print("[ERROR] Mesh validation failed: " + "; ".join(final_status.reasons))
-        if not args.no_strict:
-            print("[STRICT] Invalid STL will not be saved.")
-            sys.exit(2)
-    '''
-    # Normalize Z so the lowest point sits on the build plate (Z=0)
-    min_z = float(mesh_pp.bounds[0][2])
-    if min_z != 0.0:
-        mesh_pp.apply_translation([0.0, 0.0, -min_z])
-    '''
-    # Center the final STL at the origin
-    bbox_center = mesh_pp.bounds.mean(axis=0)
-    mesh_pp.apply_translation(-bbox_center)
-    mesh_pp.metadata["clip_bounds"] = (physical_bounds-bbox_center).tolist()
-    
+    mesh_pp, final_status = generate_validated_mesh(
+        lambda *parameters: extract_and_post(sdf_union_mm, *parameters),
+        attempts, physical_bounds, out_path if args.stl_save else None,
+        strict=not args.no_strict, check_self_intersection=check_self_intersection,
+    )
     if args.stl_save:
-        print("[About to save] ->", out_path)
+        print(f"[Saved] {out_path}")
     else:
         print("[STL skipped] stl_save=off")
-        final_status = log_mesh_status("final-unsaved",mesh_pp,check_self_intersection=check_self_intersection)
 
     try:
-        if args.stl_save:
-            mesh_pp, saved_status = export_validated_stl(
-                mesh_pp, out_path, strict=not args.no_strict,
-                check_self_intersection=check_self_intersection,
-            )
-            print("[Saved OK] ->", out_path)
-            print("[Exists after save] ->", out_path.exists())
-        
         if validation_callback is not None:
-            validation_callback(saved_status if args.stl_save else final_status)
+            validation_callback(final_status)
         tpms_area = mesh_pp.area
         tpms_volume = abs(mesh_pp.volume)
         original_volume = (args.cell ** 3) * args.nx * args.ny * args.nz

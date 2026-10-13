@@ -66,6 +66,31 @@ def _separated_at_planar_cap(a, b):
     return False
 
 
+def _separated_by_exact_axes(a, b):
+    """Certify disjoint triangles, including skew edges, with exact arithmetic.
+
+    Strict projection gaps only: crossings, coplanar overlaps and contact are
+    never discarded. Fractions represent the actual binary mesh coordinates.
+    This runs only on pairs reported by Open3D, not every triangle pair.
+    """
+    from fractions import Fraction
+    if not np.isfinite(a).all() or not np.isfinite(b).all():
+        return False
+    triangles = [[[Fraction.from_float(float(x)) for x in v] for v in t] for t in (a, b)]
+    def cross(u, v):
+        return [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+    edges = [[[t[(i+1)%3][j]-t[i][j] for j in range(3)] for i in range(3)] for t in triangles]
+    normals = [cross(e[0], e[1]) for e in edges]
+    axes = normals + [cross(u, v) for u in edges[0] for v in edges[1]]
+    axes += [cross(n, e) for n, es in zip(normals, edges) for e in es]
+    for axis in axes:
+        projections = [[sum(x*n for x, n in zip(v, axis)) for v in t] for t in triangles]
+        pa, pb = projections
+        if max(pa) < min(pb) or max(pb) < min(pa):
+            return True
+    return False
+
+
 def load_open3d_optional():
     try:
         import open3d as o3d
@@ -111,6 +136,7 @@ class MeshStatus:
     intersection_pairs: int | None
     valid: bool
     reasons: tuple[str, ...]
+    intersection_face_pairs: tuple[tuple[int, int], ...] = ()
 
 
 def inspect_mesh(
@@ -146,6 +172,7 @@ def inspect_mesh(
         components = 0
 
     o3d = load_open3d_optional()
+    remaining_pairs = ()
     if o3d is None:
         warn_open3d_fallback()
         non_manifold_edges = None
@@ -163,12 +190,15 @@ def inspect_mesh(
         if check_self_intersection:
             pairs = np.asarray(o3m.get_self_intersecting_triangles(),dtype=int).reshape(-1,2)
             triangles = np.asarray(mesh.triangles)
-            separated = sum(_separated_by_triangle_plane(triangles[a], triangles[b])
-                            or _separated_at_planar_cap(triangles[a], triangles[b]) for a, b in pairs)
+            remaining_pairs = tuple((int(a), int(b)) for a, b in pairs
+                                    if not (_separated_by_triangle_plane(triangles[a], triangles[b])
+                                            or _separated_at_planar_cap(triangles[a], triangles[b])
+                                            or _separated_by_exact_axes(triangles[a], triangles[b])))
+            separated = len(pairs)-len(remaining_pairs)
             intersection_pairs = len(pairs)-separated
             self_intersection = intersection_pairs>0
             if separated:
-                print(f"[Intersection precision] {separated} reported pairs proved disjoint by separating planes")
+                print(f"[Intersection precision] {separated} reported pairs proved disjoint by exact separation tests")
         else:
             self_intersection = None
             intersection_pairs = None
@@ -209,6 +239,7 @@ def inspect_mesh(
         intersection_pairs=intersection_pairs,
         valid=not reasons,
         reasons=tuple(reasons),
+        intersection_face_pairs=remaining_pairs,
     )
 
 
@@ -457,8 +488,8 @@ def generate_validated_mesh(build_candidate, attempts, bounds, output_path=None,
                     mesh, output_path, strict=strict or not last,
                     check_self_intersection=check_self_intersection)
             else:
-                status = log_mesh_status("final-unsaved", mesh,
-                                         check_self_intersection=check_self_intersection)
+                mesh, status = validate_and_repair_mesh(mesh, "final-unsaved",
+                                                        check_self_intersection=check_self_intersection)
                 if not status.valid and (strict or not last):
                     raise MeshValidationError("Mesh validation failed: " + "; ".join(status.reasons))
         except MeshValidationError as error:
@@ -472,6 +503,109 @@ def generate_validated_mesh(build_candidate, attempts, bounds, output_path=None,
         print(f"[{label}] {'valid' if status.valid else 'invalid'}")
         return mesh, status
     raise ValueError("At least one generation attempt is required")
+
+
+def _collapse_short_intersection_edges(mesh, pairs, max_edges=32):
+    """Try topology-preserving collapses of tiny interior edges near defects.
+
+    No boundary vertices move. Each collapse must satisfy the manifold link
+    condition; only the two incident faces disappear. Full validation is owned
+    by validate_and_repair_mesh, which can reject the entire candidate.
+    """
+    vertices = np.asarray(mesh.vertices)
+    faces = np.asarray(mesh.faces).copy()
+    lengths = np.asarray(mesh.edges_unique_length)
+    scale = float(np.median(lengths[lengths > 0])) if np.any(lengths > 0) else 0.
+    limit = scale * 1e-3
+    bounds = np.asarray(mesh.metadata.get('clip_bounds', mesh.bounds))
+    pinned = np.any(np.isclose(vertices[:, None, :], bounds[None, :, :], atol=1e-7, rtol=0), axis=(1, 2))
+    targets = np.unique(np.asarray(pairs, dtype=int))
+    target_vertices = np.unique(faces[targets])
+    target_faces = faces[np.any(np.isin(faces, target_vertices), axis=1)]
+    edges = np.unique(np.sort(np.vstack((target_faces[:, [0,1]], target_faces[:, [1,2]],
+                                         target_faces[:, [2,0]])), axis=1), axis=0)
+    distances = np.linalg.norm(vertices[edges[:,0]]-vertices[edges[:,1]], axis=1)
+    edges = edges[np.argsort(distances)]
+    changed = 0
+    used = set()
+    for a, b in edges:
+        if changed >= max_edges:
+            break
+        if a in used or b in used or pinned[a] or pinned[b]:
+            continue
+        if np.linalg.norm(vertices[a]-vertices[b]) > limit:
+            continue
+        has_a = np.any(faces == a, axis=1); has_b = np.any(faces == b, axis=1)
+        incident = has_a & has_b
+        if np.count_nonzero(incident) != 2:
+            continue
+        opposite = set(faces[incident].ravel()) - {int(a), int(b)}
+        common = (set(faces[has_a].ravel()) - {int(a)}) & (set(faces[has_b].ravel()) - {int(b)})
+        if common != opposite:
+            continue
+        affected = has_b & ~incident
+        old = vertices[faces[affected]]
+        replacement = faces[affected].copy(); replacement[replacement == b] = a
+        new = vertices[replacement]
+        old_n = np.cross(old[:,1]-old[:,0],old[:,2]-old[:,0])
+        new_n = np.cross(new[:,1]-new[:,0],new[:,2]-new[:,0])
+        if np.any(np.einsum('ij,ij->i',old_n,new_n) <= 0):
+            continue
+        faces[affected] = replacement
+        faces = faces[~incident]
+        used.update((int(a), int(b)))
+        changed += 1
+    if not changed:
+        return None
+    candidate = trimesh.Trimesh(vertices.copy(), faces, process=False)
+    candidate.remove_unreferenced_vertices()
+    candidate.metadata.update(mesh.metadata)
+    candidate.metadata['automatic_repair'] = {'method': 'short interior edge collapse', 'edges': changed}
+    return candidate
+
+
+def _periodic_mesh_valid(mesh):
+    if 'clip_bounds' not in mesh.metadata:
+        return True
+    from domain_geometry import inspect_periodic_boundaries
+    periodic = inspect_periodic_boundaries(mesh, mesh.metadata['clip_bounds'],
+                                          mesh.metadata.get('periodic_axes', []),
+                                          tolerance=max(1e-6, float(np.max(mesh.extents))*1e-6))
+    mesh.metadata['periodic_boundaries'] = periodic
+    return all(item['matched'] for item in periodic.values())
+
+
+def validate_and_repair_mesh(mesh, label='final', check_self_intersection=True):
+    """One bounded repair attempt; return the original if any acceptance check fails."""
+    status = log_mesh_status(label, mesh, check_self_intersection=check_self_intersection)
+    if status.valid or not status.self_intersection or status.components != 1:
+        return mesh, status
+    if any('self-intersecting triangle pairs' not in reason for reason in status.reasons):
+        return mesh, status
+    print(f'[Auto repair] attempting local cleanup for {status.intersection_pairs} intersection pairs', flush=True)
+    candidate = _collapse_short_intersection_edges(mesh, status.intersection_face_pairs)
+    if candidate is None:
+        print('[Auto repair] no safe short interior edges; original mesh rejected', flush=True)
+        return mesh, status
+    repair_details = dict(candidate.metadata['automatic_repair'])
+    candidate = _at_stl_precision(candidate)
+    candidate.metadata.update(mesh.metadata)
+    basic = inspect_mesh(candidate, check_self_intersection=False)
+    volume_delta = abs(candidate.volume-mesh.volume) / max(abs(mesh.volume), np.finfo(float).eps)
+    area_delta = abs(candidate.area-mesh.area) / max(mesh.area, np.finfo(float).eps)
+    if (not basic.valid or basic.components != status.components
+            or not np.array_equal(candidate.bounds, mesh.bounds)
+            or volume_delta > 1e-6 or area_delta > 1e-4 or not _periodic_mesh_valid(candidate)):
+        print('[Auto repair] candidate violates topology, boundary or geometry limits; discarded', flush=True)
+        return mesh, status
+    repaired_status = log_mesh_status(label+'-repair', candidate, check_self_intersection=True)
+    if not repaired_status.valid:
+        print('[Auto repair] exact validation still fails; candidate discarded', flush=True)
+        return mesh, status
+    candidate.metadata['automatic_repair'] = {**repair_details, 'volume_relative_change': volume_delta,
+                                              'area_relative_change': area_delta}
+    print(f'[Auto repair] accepted; volume change={volume_delta:.3g}, area change={area_delta:.3g}', flush=True)
+    return candidate, repaired_status
 
 
 def export_validated_stl(
@@ -498,7 +632,10 @@ def export_validated_stl(
             if any(not item["matched"] for item in periodic.values()):
                 raise MeshValidationError("Serialized STL periodic boundaries do not match")
             print(f"[Periodic STL] {periodic}", flush=True)
-        status = log_mesh_status("stl-roundtrip", reloaded, check_self_intersection=check_self_intersection)
+        validated, status = validate_and_repair_mesh(reloaded, "stl-roundtrip", check_self_intersection)
+        if validated is not reloaded:
+            reloaded = validated
+            reloaded.export(str(temporary), file_type='stl')
         if strict and not status.valid:
             raise MeshValidationError(
                 "serialized STL failed strict validation: "

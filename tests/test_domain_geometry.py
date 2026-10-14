@@ -36,6 +36,22 @@ class DomainGeometryTests(unittest.TestCase):
             mesh = trimesh.load_mesh(path)
             np.testing.assert_allclose(mesh.extents, [5, 5, 10], atol=1e-6)
 
+    def test_thin_gyroid_sheet_survives_default_smoothing(self):
+        import sheet
+        from studio.model import Design
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            path = Path(directory) / 'thin.stl'
+            statuses = []
+            design = Design(nx=1, ny=1, nz=1, rd=.1, res=32)
+            sheet.main(design.engine_args(path), result_callback=lambda **kw: None,
+                       validation_callback=statuses.append, check_self_intersection=True)
+            self.assertTrue(path.is_file())
+            self.assertTrue(statuses[-1].valid)
+            self.assertFalse(statuses[-1].self_intersection)
+            mesh = trimesh.load_mesh(path)
+            self.assertTrue(mesh.is_watertight and mesh.is_volume)
+            np.testing.assert_allclose(mesh.extents, [5, 5, 5], atol=1e-6)
+
     def test_closed_box_has_physical_size_without_rescaling(self):
         for cell, counts, res, step in ((2.5, (2,2,4), 32, 1), (3.7, (1,2,3), 17, 2)):
             with self.subTest(cell=cell, res=res):

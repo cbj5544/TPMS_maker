@@ -17,7 +17,9 @@ Older project files with `kind: solid` are loaded as `strut`; the existing calcu
 ### Controls
 
 - Wheel over a form field: scroll the form without changing its value, even when focused.
-- Drag in the 3D workspace: rotate. Wheel: zoom. Shift + drag: pan.
+- **XY / XZ / YZ** beside the workspace title select orthographic plane views and reset zoom/pan. Drag to resume free rotation; **Reset View** restores the default 3D angle.
+- Drag in the 3D workspace: rotate (reversed orbit direction). Wheel: zoom. Shift + drag: pan.
+- **Save Image**, beside **Reset View**, saves the current workspace camera, mesh edges and Z section as PNG. Enable **Transparent Background** for an alpha background. Preview and final meshes can both be saved as images.
 - **Mesh Edges** and **Z Section** affect only the display, not the exported geometry.
 - **Show Advanced** exposes plates, overlap, margin, smoothing, target triangles and Strut region.
 - **Save Settings** / **Open Settings** use `.tpms.json`. Projects store settings, including the Custom formula, but not the mesh.
@@ -52,6 +54,8 @@ For Gyroid at 2.5 mm / 2×2×4 / density 20% / resolution 32, both Sheet and Str
 Render uses at most 32 samples per cell and omits smoothing and triangle reduction.
 Render performs basic topology/volume checks and skips exact self-intersection checks; the result explicitly shows that intersections have not been checked and cannot be exported.
 Generate Final retains strict exact validation on the serialized STL before publishing it. Intermediate topology checks skip expensive self-intersection scans; each candidate reaching export is checked once, and a local repair candidate receives its own full check (an explicit CLI raw-debug check also adds a scan). A rejected final STL triggers the existing smoothing/epsilon regeneration sequence, up to three candidates. Each candidate repeats physical clipping and any requested periodic matching; serialized periodic correspondence must still pass. A first-attempt success without repair adds no extra intersection scan. The worker reuses the accepted validation result. Stage durations and rejected attempts are written in the job log.
+Thin sheets insert additional samples into the signed distance field before shell extraction (up to 4× per axis, within a 24-million-sample budget). This preserves sheets crossing between original grid nodes; physical bounds and the core density solve stay the same.
+Sheet field smoothing is limited to a quarter of the solved thickness to avoid erasing thin sheets at low density. If the grid still cannot resolve the sheet, increase resolution or density.
 Retries can change the interior surface and mesh volume, and do not guarantee success for thin or under-resolved structures. All failed strict candidates are discarded without replacing an existing output file. The CLI's explicit `--no-strict` option may publish the last topologically invalid/self-intersecting candidate for debugging, but never bypasses a serialized periodic mismatch. Render remains a basic-check preview and cannot be exported through Studio. The final success log is emitted only after final validation.
 The final fixed-3h Gyroid Strut / 2.5 mm / 2×2×4 / density 20% / resolution 32 trial completed in 68.953 seconds, including 62.957 seconds for the final exact check. Render took 6.656 seconds. All three cap pairs had identical triangle connectivity and zero node mismatch after STL serialization. Timing is machine- and geometry-dependent.
 Exact validation enumerates intersection pairs once for each candidate. Reported pairs are checked with exact binary-coordinate separating planes and projection axes, plus planar-cap contact tests. Only strict separation can discard a false positive; contact and actual crossings remain invalid. The Gyroid Strut / 2.5 mm / 2×2×4 / density 25% / resolution 32 case previously reported 15 pairs; all 15 have strict exact separation.

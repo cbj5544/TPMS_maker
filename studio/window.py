@@ -238,7 +238,7 @@ class Studio(QMainWindow):
         self.add_number(advanced_form, "faces", "Target Triangle Count", 0, 2_000_000, 0)
         self.controls["faces"].setSingleStep(5000)
         self.controls["faces"].setSpecialValueText("No reduction")
-        self.add_combo(advanced_form, "side", "Strut Region", [("Negative (neg)", "neg"), ("Positive (pos)", "pos")])
+        self.add_combo(advanced_form, "side", "Strut Region", [("Positive (pos)", "pos"), ("Negative (neg)", "neg")])
         periodic = QCheckBox('Match Periodic Boundaries')
         periodic.setToolTip('Match nodes and triangles on opposite periodic faces. Leave off for ordinary specimen exports.')
         periodic.toggled.connect(self.design_changed)
@@ -260,11 +260,28 @@ class Studio(QMainWindow):
 
         middle, mid_layout = panel()
         middle.setMinimumWidth(440)
-        view_header = QHBoxLayout()
-        view_header.addWidget(section_header("02", "3D Workspace"))
-        view_header.addStretch()
-        view_header.addWidget(button("Reset View", self.reset_view))
-        mid_layout.addLayout(view_header)
+        workspace_title = section_header("02", "3D Workspace")
+        workspace_title.setFixedHeight(34)
+        workspace_heading = QHBoxLayout()
+        workspace_heading.addWidget(workspace_title, 1)
+        self.plane_buttons = {}
+        for plane in ("XY", "XZ", "YZ"):
+            plane_button = button(plane, lambda checked=False, plane=plane: self.viewer.set_plane_view(plane))
+            plane_button.setToolTip(f"View perpendicular to the {plane} plane; center and fit the mesh.")
+            workspace_heading.addWidget(plane_button)
+            self.plane_buttons[plane] = plane_button
+        mid_layout.addLayout(workspace_heading)
+        view_actions = QHBoxLayout()
+        view_actions.setSpacing(10)
+        view_actions.addStretch()
+        view_actions.addWidget(button("Reset View", self.reset_view))
+        self.image_button = button("Save Image", self.save_image)
+        self.image_button.setEnabled(False)
+        view_actions.addWidget(self.image_button)
+        self.transparent_background = QCheckBox("Transparent Background")
+        self.transparent_background.setToolTip("Save PNG with a transparent background.")
+        view_actions.addWidget(self.transparent_background)
+        mid_layout.addLayout(view_actions)
         self.view_state = label("Set your parameters, then click Render or Generate Final.", "muted")
         self.view_state.setWordWrap(True)
         mid_layout.addWidget(self.view_state)
@@ -678,6 +695,7 @@ class Studio(QMainWindow):
             return False
 
     def sync_result_state(self):
+        self.image_button.setEnabled(self.mesh is not None and not self.jobs.busy)
         if hasattr(self, 'multiple_mode') and self.multiple_mode.isChecked():
             self.result_badge.setText('Multiple · Select calculation results')
             ready = not self.jobs.busy and any(option.isChecked() for option in self.result_options.values())
@@ -808,6 +826,25 @@ class Studio(QMainWindow):
     def reset_view(self):
         if self.mesh is not None:
             self.viewer.reset_view()
+
+    def save_image(self):
+        if self.mesh is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Workspace Image", str(self.export_directory / "tpms.png"), "PNG Image (*.png)")
+        if not path:
+            return
+        destination = Path(path)
+        if destination.suffix.lower() != ".png":
+            destination = destination.with_suffix(destination.suffix + ".png")
+        try:
+            image = self.viewer.capture_image(self.transparent_background.isChecked())
+            if not image.save(str(destination), "PNG"):
+                raise OSError("Could not save the image. Check the destination and permissions.")
+            self.export_directory = destination.parent
+            self.status.setText(f"Image saved · {destination.name}")
+        except (RuntimeError, OSError) as error:
+            QMessageBox.warning(self, "Image Save Failed", str(error))
 
     def on_failure(self, message):
         if self.multiple_mode.isChecked():

@@ -29,7 +29,7 @@ class Design:
     margin: float = 0.0
     smooth: int = 0
     faces: int = 0
-    side: str = "neg"
+    side: str = "pos"
     match_periodic_boundaries: bool = False
     custom_expression: str = DEFAULT_EXPRESSION
 

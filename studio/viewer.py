@@ -136,6 +136,14 @@ class MeshViewer(QWidget):
         self.pan[:] = 0
         self.request_render()
 
+    def set_plane_view(self, plane):
+        """Align horizontal/vertical model axes for an orthographic plane view."""
+        angles = {"XY": (0.0, -math.pi / 2), "XZ": (0.0, 0.0), "YZ": (-math.pi / 2, 0.0)}
+        self.yaw, self.pitch = angles[plane]
+        self.zoom = 1.45
+        self.pan[:] = 0
+        self.request_render()
+
     def request_render(self):
         self._serial += 1
         if not self._rendering and not self._closed:
@@ -179,8 +187,8 @@ class MeshViewer(QWidget):
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier or event.buttons() & Qt.MouseButton.MiddleButton:
             self.pan += [delta.x(), delta.y()]
         elif event.buttons() & Qt.MouseButton.LeftButton:
-            self.yaw += delta.x() * 0.009
-            self.pitch = max(-1.5, min(1.5, self.pitch + delta.y() * 0.009))
+            self.yaw -= delta.x() * 0.009
+            self.pitch = max(-math.pi / 2, min(math.pi / 2, self.pitch - delta.y() * 0.009))
         self.request_render()
 
     def mouseReleaseEvent(self, event):

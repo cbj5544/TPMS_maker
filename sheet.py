@@ -564,6 +564,28 @@ def solve_w_for_target_rd_from_sdf(
     achieved = rd_from_w(best_w)
     return float(best_w), float(achieved), float(abs(achieved - target_rd))
 
+def refine_sheet_sampling(sdf_mm, spacing, thickness_mm, max_samples=24_000_000):
+    """Resolve both sides of thin sheets before taking the absolute SDF.
+
+    Interpolating abs(sdf) cannot recover a sheet crossing between grid nodes.
+    Preserve the signed field and the original sample-to-sample extent instead.
+    Limit temporary memory for large specimens.
+    """
+    requested = max(1, int(np.ceil(2.0 * max(spacing) / float(thickness_mm))))
+    factor = min(requested, 4)
+    while factor > 1 and np.prod([(n - 1) * factor + 1 for n in sdf_mm.shape]) > max_samples:
+        factor -= 1
+    if factor < requested:
+        print("[Sheet sampling] refinement limited by grid budget; increase input resolution for better thin-sheet accuracy.")
+    if factor == 1:
+        return sdf_mm, spacing, factor
+    shape = tuple((n - 1) * factor + 1 for n in sdf_mm.shape)
+    refined = ndi.zoom(sdf_mm, tuple(n / old for n, old in zip(shape, sdf_mm.shape)),
+                       order=1, prefilter=False)
+    print(f"[Sheet sampling] signed-field refinement x{factor}: {sdf_mm.shape} -> {shape}")
+    return refined, tuple(float(h) / factor for h in spacing), factor
+
+
 def mesh_offset_shell_from_sdf(sdf_mm, w_mm, spacing, pad=3, sdf_smooth_sigma_vox=0.0, mc_step_size=2):
     """
     Make a closed (watertight) constant-thickness sheet:
@@ -900,6 +922,14 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
     # ------------------------------------------------------------
     # (4) Meshing (single pass) with optional top/bottom plates
     # ------------------------------------------------------------
+    # Retain the original physical origin when inserting samples between nodes.
+    mesh_origin = tuple(-0.5 * args.cell * count - add * dx0 + 0.5 * spacing_for_mesh[axis]
+                        for axis, count in enumerate(n_cells))
+    sdf_for_mesh, spacing_for_mesh, refinement = refine_sheet_sampling(
+        sdf_for_mesh, spacing_for_mesh, w_mm)
+    if field_period:
+        field_period *= refinement
+
     use_top = (args.plate_top is not None and float(args.plate_top) > 0)
     use_bot = (args.plate_bottom is not None and float(args.plate_bottom) > 0)
     
@@ -916,7 +946,7 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
         dx0 = float(args.cell) / float(args.res)
         add_dom = add
         Lz = float(args.cell) * float(args.nz)
-        z_start = -0.5 * Lz - add_dom * dx0 + 0.5 * dz
+        z_start = mesh_origin[2]
         z_bottom = -0.5 * Lz - float(args.margin)
         z_top = 0.5 * Lz + float(args.margin)
     
@@ -957,9 +987,7 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
         H_for_mesh = (np.abs(sdf_for_mesh) - 0.5 * float(w_mm)).astype(np.float32, copy=False)
     from domain_geometry import domain_bounds
     physical_bounds = domain_bounds(args.cell, n_cells, args.margin, args.plate_bottom, args.plate_top)
-    grid_origin = (-0.5*args.cell*args.nx - add*dx0 + 0.5*spacing_for_mesh[0],
-                   -0.5*args.cell*args.ny - add*dx0 + 0.5*spacing_for_mesh[1],
-                   -0.5*args.cell*args.nz - add*dx0 + 0.5*spacing_for_mesh[2]
+    grid_origin = (mesh_origin[0], mesh_origin[1], mesh_origin[2]
                    - (n_add_bot*spacing_for_mesh[2] if use_top or use_bot else 0))
 
     # ------------------------------------------------------------
@@ -973,12 +1001,21 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
     # ------------------------------------------------------------
     def extract_and_post(base_field, sigma_vox: float, eps_scale: float, step: int):
         fld = base_field
+        # Smoothing |sdf|-w/2 over a wider radius can erase a thin sheet.
+        # Keep the radius below a quarter of its thickness, including retries.
+        safe_sigma = float(w_mm) / (4.0 * float(min(spacing_for_mesh)))
+        if sigma_vox > safe_sigma:
+            print(f"[Sheet smoothing] limited sigma {sigma_vox:.3g} to {safe_sigma:.3g} for thickness {w_mm:.4g} mm")
+            sigma_vox = safe_sigma
         if sigma_vox and sigma_vox > 0:
             from domain_geometry import smooth_field
             fld = smooth_field(fld, sigma_vox, field_period,
                                axes=(0, 1) if use_top or use_bot else (0, 1, 2))
         eps = float(eps_scale) * float(min(spacing_for_mesh))
         fld = np.where(np.abs(fld) < eps, -eps, fld).astype(np.float32)
+
+        if not np.any(fld < 0):
+            raise ValueError("The sheet is too thin to resolve at this resolution. Increase Resolution per Cell or Target Relative Density.")
 
         m = mesh_from_signed_field_padded(fld, spacing_for_mesh, pad=args.pad, mc_step_size=step,
                                           domain_bounds=physical_bounds, origin=grid_origin)

@@ -498,7 +498,7 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
     ap.add_argument("--res", type=int, default=COMMON_DEFAULTS["res"], help="samples per cell edge (80~120 recommended)")
 
     ap.add_argument("--rd", type=float, default=COMMON_DEFAULTS["rd"], help="target relative density (0~1) for SOLID/domain (CORE only)")
-    ap.add_argument("--side", choices=["pos", "neg"], default="neg", help="solid side: pos=(F>=level), neg=(F<level)")
+    ap.add_argument("--side", choices=["pos", "neg"], default="pos", help="solid side: pos=(F>=level), neg=(F<level)")
     ap.add_argument("--level", type=float, default=COMMON_DEFAULTS["level"], help="(optional) override level; if omitted, solve level from RD")
 
     ap.add_argument("--pad", type=int, default=COMMON_DEFAULTS["pad"], help="padding voxels for watertight robustness (0~5)")

@@ -38,6 +38,19 @@ class DesignTests(unittest.TestCase):
         self.assertNotIn("--side", Design().engine_args("a.stl"))
         self.assertIn("--side", Design(kind="strut").engine_args("a.stl"))
 
+    def test_thin_sheet_between_samples_is_recovered_before_absolute_value(self):
+        from sheet import refine_sheet_sampling
+        # Both coarse endpoints are outside a sheet centered at x=0.
+        sdf = np.broadcast_to(np.array([-1., 1.], dtype=np.float32)[:, None, None], (2, 2, 2)).copy()
+        self.assertFalse(np.any(np.abs(sdf) - .5 < 0))
+        refined, spacing, factor = refine_sheet_sampling(sdf, (1., 1., 1.), 1.)
+        self.assertTrue(np.any(np.abs(refined) - .5 < 0))
+        np.testing.assert_allclose(refined[0, ::factor, ::factor], sdf[0])
+        np.testing.assert_allclose(refined[-1, ::factor, ::factor], sdf[-1])
+        np.testing.assert_allclose((np.array(refined.shape) - 1) * spacing, [1, 1, 1])
+        limited, _, _ = refine_sheet_sampling(sdf, (1., 1., 1.), 1., max_samples=8)
+        self.assertIs(limited, sdf)
+
     def test_clip_interpolates_without_changing_input(self):
         original = np.array([[[0., 0., -1.], [1., 0., 1.], [0., 1., 1.]], [[0., 0., 1.], [1., 0., -1.], [0., 1., -1.]]])
         copy = original.copy()

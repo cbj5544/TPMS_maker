@@ -33,7 +33,7 @@ COMMON_DEFAULTS = {
 
 INPUT_DEFAULTS = {
     **COMMON_DEFAULTS,
-    "side": "neg",
+    "side": "pos",
     "type": "both",
 }
 

@@ -60,6 +60,7 @@ class MeshViewer(QOpenGLWidget):
     mouseMoveEvent = RasterViewer.mouseMoveEvent
     mouseReleaseEvent = RasterViewer.mouseReleaseEvent
     wheelEvent = RasterViewer.wheelEvent
+    set_plane_view = RasterViewer.set_plane_view
     reset_view = RasterViewer.reset_view
     set_options = RasterViewer.set_options
 
@@ -69,6 +70,7 @@ class MeshViewer(QOpenGLWidget):
         fmt.setVersion(2, 1)
         fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.NoProfile)
         fmt.setDepthBufferSize(24)
+        fmt.setAlphaBufferSize(8)
         fmt.setSamples(4)
         self.setFormat(fmt)
         self.setMinimumSize(300, 280)
@@ -85,6 +87,7 @@ class MeshViewer(QOpenGLWidget):
         self._buffer = None
         self._error = None
         self.upload_count = 0
+        self._transparent_export = False
 
     def initializeGL(self):
         self._error = None
@@ -122,7 +125,10 @@ class MeshViewer(QOpenGLWidget):
         painter = QPainter(self)
         painter.beginNativePainting()
         gl = self.context().functions()
-        gl.glClearColor(0.075, 0.14, 0.185, 1.0)
+        if self._transparent_export:
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+        else:
+            gl.glClearColor(0.075, 0.14, 0.185, 1.0)
         gl.glClear(0x4000 | 0x0100)  # color + depth
         cy, sy, cp, sp = math.cos(self.yaw), math.sin(self.yaw), math.cos(self.pitch), math.sin(self.pitch)
         rotation_np = np.array([[cy, -sy, 0], [sy * sp, cy * sp, -cp], [sy * cp, cy * cp, sp]])
@@ -182,6 +188,20 @@ class MeshViewer(QOpenGLWidget):
             painter.drawLine(QPointF(*origin), QPointF(*tip))
             painter.drawText(QPointF(*(tip+[4,-4])), name)
         painter.end()
+
+    def capture_image(self, transparent=False):
+        """Render the current camera and section with an optional alpha background."""
+        if not self.isValid() or self._error or self.bounds is None:
+            raise RuntimeError("Generate a mesh and wait for the 3D view before saving an image.")
+        self._transparent_export = bool(transparent)
+        try:
+            image = self.grabFramebuffer()
+            if image.isNull():
+                raise RuntimeError("Could not capture the 3D view.")
+            return image
+        finally:
+            self._transparent_export = False
+            self.update()
 
     def _cleanup(self):
         if self._buffer is None and self._program is None:

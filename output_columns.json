@@ -4,6 +4,27 @@
     "target_relative_density",
     "mesh_area_mm2",
     "mesh_volume_mm3",
-    "specific_surface_area_per_mm"
+    "specific_surface_area_per_mm",
+    "total_surface_area_mm2",
+    "outer_surface_area_mm2",
+    "inner_surface_area_mm2",
+    "mean_pore_diameter_mm",
+    "maximum_inscribed_sphere_diameter_mm",
+    "pore_diameter_std_mm",
+    "accessible_pore_volume_fraction_pct",
+    "pore_connectivity_x",
+    "pore_connectivity_y",
+    "pore_connectivity_z",
+    "mean_gaussian_curvature_per_mm2",
+    "mean_absolute_gaussian_curvature_per_mm2",
+    "gaussian_curvature_std_per_mm2",
+    "mean_local_thickness_mm",
+    "minimum_local_thickness_mm",
+    "p05_local_thickness_mm",
+    "analysis_voxel_size_mm",
+    "pore_diameter_histogram",
+    "gaussian_curvature_histogram",
+    "pore_networks",
+    "analysis_metadata"
   ]
 }

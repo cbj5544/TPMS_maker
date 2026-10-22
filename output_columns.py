@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tpms_defaults import INPUT_DEFAULTS
 from variable_names import RESULT_NAMES, is_storage_column
+from morphology import METRIC_COLUMNS
 
 # Legacy engine Excel exports contain a requested target, not an actual count.
 LEGACY_RESULT_NAMES = {**RESULT_NAMES, "faces": "target_triangle_count"}
@@ -35,8 +36,8 @@ SOLID_METRIC_COLUMNS = (
     "is_volume",
 )
 
-SHEET_RESULT_COLUMNS = tuple(dict.fromkeys(SHEET_INPUT_COLUMNS + SHEET_METRIC_COLUMNS))
-SOLID_RESULT_COLUMNS = tuple(dict.fromkeys(INPUT_RESULT_COLUMNS + SOLID_METRIC_COLUMNS))
+SHEET_RESULT_COLUMNS = tuple(dict.fromkeys(SHEET_INPUT_COLUMNS + SHEET_METRIC_COLUMNS + METRIC_COLUMNS))
+SOLID_RESULT_COLUMNS = tuple(dict.fromkeys(INPUT_RESULT_COLUMNS + SOLID_METRIC_COLUMNS + METRIC_COLUMNS))
 ALL_RESULT_COLUMNS = tuple(dict.fromkeys(INPUT_RESULT_COLUMNS + SHEET_RESULT_COLUMNS + SOLID_RESULT_COLUMNS))
 
 

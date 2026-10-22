@@ -9,6 +9,7 @@ import tempfile
 from openpyxl import load_workbook
 from .model import atomic_json
 from variable_names import RESULT_NAMES, public_results, is_storage_column
+from morphology import METRIC_FIELDS
 from .batch_settings import (_save_atomic, studio_defaults, workbook_columns,
                              ensure_workbook_writable, remove_storage_columns)
 
@@ -25,7 +26,7 @@ RESULT_FIELDS = (
     ('level', 'Level'),
     ('watertight', 'Watertight'),
     ('is_volume', 'Valid Volume'),
-)
+) + METRIC_FIELDS
 DEFAULT_RESULTS = ('achieved_rd', 'tpms_volume', 'tpms_area', 'faces')
 
 
@@ -57,11 +58,20 @@ def record_results(path, row_number, values, expected):
                 sheet.cell(1, len(headers), key)
                 sheet.column_dimensions[sheet.cell(1, len(headers)).column_letter].width = 25
             cell = sheet.cell(row_number, headers.index(key) + 1)
-            cell.value = value
+            from morphology import excel_value
+            cell.value = excel_value(book, value, f'row {row_number}: {key}')
             if key.endswith(('achieved_rd', 'achieved_relative_density', 'mesh_volume_ratio')):
                 cell.number_format = '0.00%'
             elif isinstance(value, float):
                 cell.number_format = '0.0000'
+        # Distributions selected for this row also receive numeric chart sheets.
+        from morphology import add_analysis_sheets, METRIC_COLUMNS
+        roles = ('sheet', 'strut') if any(k.startswith('result_sheet_') or k.startswith('result_strut_') for k in values) else ('',)
+        for role in roles:
+            start = f'result_{role}_' if role else 'result_'
+            report = {key[len(start):]: value for key, value in values.items()
+                      if key.startswith(start) and key[len(start):] in METRIC_COLUMNS}
+            add_analysis_sheets(book, report, prefix=f'R{row_number}{role[:1]} ')
         if path.read_bytes() != expected:
             raise ValueError('variable.xlsx changed during generation. Results were not written.')
         _save_atomic(book, path)
@@ -103,7 +113,7 @@ def calculate_row(request_path):
     result['rd_abs_error'] = abs(result['achieved_rd'] - float(row['rd']))
     # Engine callback values can contain NumPy scalar types.
     result = {key: bool(value) if key in ('watertight', 'is_volume') else
-              int(value) if key == 'faces' else float(value) if value is not None else None
+              int(value) if key == 'faces' else value if isinstance(value, (str, bool)) else float(value) if value is not None else None
               for key, value in result.items()}
     atomic_json(Path(request_path).with_name('metrics.json'), result)
 
@@ -184,7 +194,8 @@ def run_request(request_path):
                 subprocess.run(command, check=True, cwd=path.parent)
                 metrics = json.loads(row_request.with_name('metrics.json').read_text(encoding='utf-8'))
                 public_metrics = public_results(metrics)
-                values = {result_column(key, role, both): public_metrics.get(RESULT_NAMES.get(key, key)) for key in selected}
+                keys = list(dict.fromkeys([*selected, 'analysis_metadata']))
+                values = {result_column(key, role, both): public_metrics.get(RESULT_NAMES.get(key, key)) for key in keys}
                 expected = record_results(path, number, values, expected)
             print(f'[OK] Excel row {number}: selected results recorded' + (f'; STL: {destination}' if save else ''), flush=True)
             progress_event(event='state', job=job_id, state='Completed')

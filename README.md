@@ -219,3 +219,101 @@ run_batch.bat --rows 3-8
 ## GitHub에 변경사항 저장
 
 `git_upload.bat`을 더블클릭하면 변경사항 확인, 커밋, `origin/main` 동기화, 업로드를 순서대로 진행합니다. 생성된 STL, 결과 Excel, 환경·cache·build 파일은 `.gitignore`로 제외됩니다.
+# Morphometry: surface area, pores, curvature and thickness
+
+## 변수 설명과 모델 색상
+
+* 오른쪽 Results의 **변수 설명 · Metric Guide**에서 추가 지표의 의미,
+  단위, 해석과 공통 계산 조건을 한국어로 확인할 수 있습니다.
+  변수명이나 한국어 설명으로 검색할 수 있으며 결과값·히스토그램·
+  Multiple 선택 항목에 마우스를 올려도 설명이 표시됩니다.
+* 3D 화면 아래 **Model Color**의 **선택…**에서 색상을 고르거나
+  `#RRGGBB` 코드를 입력하세요. **기본 민트**는 기존 민트색
+  `#69E0C2`로 되돌립니다. 선택한 색상은 다음 앱 실행에도 유지됩니다.
+* 색상은 표시 설정입니다. 메시 재생성 없이 즉시 반영되고 Save Image의
+  PNG와 투명 배경 이미지에도 적용됩니다. STL 및 계산 결과는 색상과
+  무관하며, 카메라·단면·메시 모서리 설정도 유지됩니다.
+
+`Surface Area` / `mesh_area_mm2` retains its existing meaning. New results are
+available for Sheet and Strut in Single results and Multiple result selection.
+Use **Generate Final** for pore and thickness analysis; Preview computes only
+surface areas and mesh curvature to keep interaction responsive.
+
+* `total_surface_area_mm2`: area of the final generated mesh, identical to the
+  existing area result (including margins and plates).
+* `outer_surface_area_mm2`: solid surface lying on the six rectangular specimen
+  envelope planes, including cut faces and exposed plate envelope faces.
+* `inner_surface_area_mm2`: remaining solid–void interface, including the walls
+  of externally accessible pores. Outer + inner = total, up to floating point
+  rounding. “Outer” does **not** mean every surface reachable from outside:
+  that interpretation would classify the walls of open pores as outer too.
+
+The final validated mesh is sampled at equal-volume voxel centres. The requested
+spacing is `cell_size_mm / resolution_per_cell`. Fractional margin/plate sizes
+are handled by fitting integer cell counts to the exact envelope; all three
+actual spacings, grid shape and sampled volume are stored in `analysis_metadata`.
+The scalar `analysis_voxel_size_mm` reports the largest of the three spacings.
+The analysis includes plates and margins, whereas the existing achieved relative
+density retains its core-only definition.
+
+Pore diameter and solid thickness use the same **largest containing sphere**
+definition in their respective phases. The Euclidean distance transform gives
+candidate sphere radii; spheres are propagated over the phase in descending
+size. This is not the pointwise `2 * EDT` shortcut. The digital approximation
+uses distances to opposite-phase voxel centres, so interfaces have voxel-scale
+uncertainty; it is not an exact continuous-mesh inscribed-sphere solver. Sphere
+centres and reporting locations are voxel centres. Sphere radii are also capped
+by the exact six envelope planes. Both phases therefore use a finite specimen
+with no periodic extension: spheres cannot extend outside open pore mouths or
+cut solid ends. This boundary convention can lower diameters/thickness near the
+specimen boundary. Thin features and narrow throats below the voxel spacing can
+be lost. Repeat at finer resolution to establish convergence before comparing
+small differences between designs.
+
+Pore mean, population standard deviation and histogram use equal voxel volumes.
+The largest void sphere is recorded separately. Solid mean, minimum and 5th
+percentile use solid voxel volumes; the percentile uses NumPy linear interpolation.
+Void connectivity uses six face neighbours. Accessible volume is the percentage
+of **all void volume** in networks touching any envelope face. X/Y/Z connectivity
+requires the same network to touch both opposite faces; no path outside the
+specimen is included. `pore_networks` stores each connected network's volume,
+share, accessibility, axis connectivity, mean/std/max diameter and histogram
+alongside the aggregate results, including separate Sheet void labyrinths.
+
+Gaussian curvature uses the final mesh's angle deficit divided by barycentric
+vertex area. Smoothing, clipping, refinement and automatic repair can change
+the original implicit boundary, so derivatives of the original ideal TPMS
+function are not used as a substitute for the actual boundary. Vertices touching
+planar caps and one neighbouring ring are excluded to prevent cut creases from
+contaminating curvature. Mean, absolute mean, population standard deviation and
+histogram are weighted by vertex surface area. The retained sample area and
+excluded-boundary convention are recorded. A fully planar box has no eligible
+TPMS surface and reports curvature as unavailable. Mesh discretization and
+small/poorly shaped triangles can influence curvature; refine the mesh and
+inspect convergence.
+
+Single Excel export includes numeric histogram tables with editable charts,
+separate network summaries and network histogram bins, and an Analysis Methods
+sheet. Histogram axes are Pore Diameter (mm) / Pore Volume Fraction (%) and
+Gaussian Curvature (mm⁻²) / Surface Area Fraction (%). Multiple adds selected
+results to the original input row; selected histograms/networks receive detail
+sheets prefixed with that input row and structure. Calculation status is always
+saved for Multiple. Serialized distributions remain available as JSON. Very
+long JSON is split into ordered chunks in `Analysis JSON Data`, avoiding Excel's
+32767-character cell truncation. CLI combined result exports retain the old
+rows and add detail sheets for the most recent calculation; per-row JSON retains
+the full historical distributions.
+
+Existing output-column selections are retained with the new metrics appended
+in `output_columns.json`. No input settings or required dependencies changed.
+Analysis limits are 24,000,000 voxels and 10,000,000,000 candidate sphere-box
+voxel visits per phase. The code never silently coarsens the requested grid or
+reports partially computed sphere statistics. Unavailable values remain empty
+(`null` in JSON), with the reason stored in `analysis_metadata` and displayed in
+Single results. Mesh generation/export can still complete when analysis is
+unavailable. High resolution analysis can take substantially longer than mesh
+generation; it runs in the existing cancellable child process.
+
+Definitions and implementation references:
+[Hildebrand & Rüegsegger (1997)](https://onlinelibrary.wiley.com/doi/10.1046/j.1365-2818.1997.1340694.x),
+[SciPy Euclidean distance transform](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.distance_transform_edt.html).

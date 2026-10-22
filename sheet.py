@@ -711,7 +711,7 @@ def mesh_from_signed_field_padded(
 def append_sheet_result_excel(
     args, achieved_rd, w_mm, level_value, out_path,
     tpms_area, tpms_volume, original_volume, specific_surface_area,
-    watertight=None, is_volume=None,
+    watertight=None, is_volume=None, **analysis,
 ):
     result_path = resolve_result_path(args.result_out)
     result_path.parent.mkdir(parents=True, exist_ok=True)
@@ -747,6 +747,7 @@ def append_sheet_result_excel(
     }
 
     from variable_names import public_results, public_result_frame
+    row.update(analysis)
     row.pop("faces", None)  # Legacy input target, not an actual mesh triangle count.
     row = public_results(row)
     selected_columns = selected_result_columns(ALL_RESULT_COLUMNS)
@@ -758,7 +759,8 @@ def append_sheet_result_excel(
     )
 
     if result_path.exists():
-        df_old = public_result_frame(pd.read_excel(result_path)).reindex(columns=selected_columns)
+        from morphology import read_result_table
+        df_old = public_result_frame(read_result_table(result_path)).reindex(columns=selected_columns)
         df_all = pd.concat([df_old, df_new], ignore_index=True)
     else:
         df_all = df_new
@@ -766,14 +768,23 @@ def append_sheet_result_excel(
     # 임시 파일에 쓴 뒤 교체: 저장 도중 프로세스가 죽어도 기존 결과가 깨지지 않음
     tmp_path = result_path.with_name(f".{result_path.stem}.{os.getpid()}.tmp.xlsx")
     try:
-        df_all.to_excel(tmp_path, index=False, engine="openpyxl")
+        from morphology import add_analysis_sheets, excel_value
+        with pd.ExcelWriter(tmp_path, engine="openpyxl") as writer:
+            writer.book.create_sheet('Results')
+            # Keep complete serialized distributions even for many pore networks.
+            safe = df_all.copy()
+            for column in safe.columns:
+                safe[column] = [excel_value(writer.book, value, f'row {i+2}: {column}')
+                                for i, value in enumerate(safe[column])]
+            safe.to_excel(writer, index=False, sheet_name='Results')
+            add_analysis_sheets(writer.book, analysis)
         os.replace(tmp_path, result_path)
     finally:
         if tmp_path.exists():
             tmp_path.unlink()
     print(f"[Excel saved] {result_path.resolve()}")
 
-def main(argv=None, result_callback=None, check_self_intersection=True, validation_callback=None):
+def main(argv=None, result_callback=None, check_self_intersection=True, validation_callback=None, detailed_analysis=True):
     ap = argparse.ArgumentParser()
     ap.add_argument("--tpms", choices=TPMS_FUNCS.keys(), default=COMMON_DEFAULTS["tpms"])
     ap.add_argument("--cell", type=float, default=COMMON_DEFAULTS["cell"], help="unit cell size (mm)")
@@ -1059,6 +1070,8 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
     tpms_volume = abs(mesh_pp.volume)
     original_volume = (args.cell ** 3) * args.nx * args.ny * args.nz
     specific_surface_area = tpms_area / original_volume
+    from morphology import analyze_mesh
+    analysis = analyze_mesh(mesh_pp, args.cell / args.res, detailed=detailed_analysis)
     
     (result_callback or append_sheet_result_excel)(
         args=args,
@@ -1072,6 +1085,7 @@ def main(argv=None, result_callback=None, check_self_intersection=True, validati
         specific_surface_area=specific_surface_area,
         watertight=bool(mesh_pp.is_watertight),
         is_volume=bool(mesh_pp.is_volume),
+        **analysis,
     )
 
 if __name__ == "__main__":

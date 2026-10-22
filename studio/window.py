@@ -27,6 +27,9 @@ from .batch_settings import VARIABLES, combination_rows, append_rows, reset_rows
 from .batch_results import RESULT_FIELDS, DEFAULT_RESULTS
 from .file_names import NAME_FIELDS, NameAllocator
 from .batch_dashboard import BatchDashboard
+from .morphology_view import MorphologyView
+from .metric_help import METRIC_HELP, show_metric_guide
+from .appearance import ModelColorControl
 
 STYLE = """
 QWidget { background: #111922; color: #e4ebf2; font-family: 'Segoe UI'; font-size: 12px; }
@@ -287,6 +290,10 @@ class Studio(QMainWindow):
         mid_layout.addWidget(self.view_state)
         self.viewer = MeshViewer(middle)
         mid_layout.addWidget(self.viewer, 1)
+        self.model_color_control = ModelColorControl()
+        self.viewer.set_model_color(self.model_color_control.color)
+        self.model_color_control.color_changed.connect(self.viewer.set_model_color)
+        mid_layout.addWidget(self.model_color_control)
         view_options = QHBoxLayout()
         self.edges = QCheckBox("Mesh Edges")
         self.cut = QCheckBox("Z Section")
@@ -318,6 +325,9 @@ class Studio(QMainWindow):
         right.setMinimumWidth(280)
         right.setMaximumWidth(330)
         right_layout.addWidget(section_header("03", "Results"))
+        self.metric_guide_button = button('변수 설명 · Metric Guide', lambda: show_metric_guide(self))
+        self.metric_guide_button.setToolTip('추가 분석 변수의 의미·단위·해석과 공통 계산 조건을 검색합니다. 지표 위에 마우스를 올려도 설명을 볼 수 있습니다.')
+        right_layout.addWidget(self.metric_guide_button)
         self.result_badge = label("No result yet.", "eyebrow")
         self.result_badge.setWordWrap(True)
         right_layout.addWidget(self.result_badge)
@@ -335,6 +345,8 @@ class Studio(QMainWindow):
         note = label("Relative density uses the core only. Mesh volume and area include plates and margins.", "muted")
         note.setWordWrap(True)
         single_results_layout.addWidget(note)
+        self.morphology_results = MorphologyView()
+        single_results_layout.addWidget(self.morphology_results)
         results_scroll = QScrollArea()
         results_scroll.setWidgetResizable(True)
         results_body = QWidget()
@@ -350,6 +362,8 @@ class Studio(QMainWindow):
         self.result_options = {}
         for key, title in RESULT_FIELDS:
             option = QCheckBox(title)
+            if key in METRIC_HELP:
+                option.setToolTip(METRIC_HELP[key])
             option.setChecked(key in DEFAULT_RESULTS)
             option.toggled.connect(self.sync_result_state)
             multiple_layout.addWidget(option)
@@ -795,6 +809,7 @@ class Studio(QMainWindow):
             self.metrics["volume"].setText(f"{report['tpms_volume']:,.2f} mm³")
             self.metrics["area"].setText(f"{report['tpms_area']:,.2f} mm²")
             self.metrics["faces"].setText(f"{report['faces']:,}")
+            self.morphology_results.set_report(report)
             validation = report["validation"]
             intersection = ("✓ No self-intersections" if validation.get("self_intersection") is False
                             else "Self-intersections: not checked\nGenerate Final for full validation.")
@@ -959,10 +974,14 @@ class Studio(QMainWindow):
             metrics.append(["Property", "Value"])
             from variable_names import public_results
             for key, value in public_results(self.report).items():
+                if key in ('pore_diameter_histogram', 'gaussian_curvature_histogram', 'pore_networks', 'analysis_metadata'):
+                    continue
                 if not isinstance(value, (list, dict)):
                     metrics.append([key, value])
                     if key in ("target_relative_density", "achieved_relative_density", "mesh_volume_ratio"):
                         metrics.cell(metrics.max_row, 2).number_format = "0.00%"
+            from morphology import add_analysis_sheets
+            add_analysis_sheets(book, self.report)
             checks = book.create_sheet("Mesh Validation")
             checks.append(["Property", "Value"])
             for key, value in self.report["validation"].items():

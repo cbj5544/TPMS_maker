@@ -43,7 +43,8 @@ def generate(request_path):
         engine.TPMS_FUNCS["custom"] = engine_function(design.custom_expression)
     try:
         engine.main(design.engine_args(mesh_path), result_callback=collect,
-                    check_self_intersection=not preview, validation_callback=collect_validation)
+                    check_self_intersection=not preview, validation_callback=collect_validation,
+                    detailed_analysis=not preview)
     finally:
         if design.tpms == "custom":
             if previous is None:

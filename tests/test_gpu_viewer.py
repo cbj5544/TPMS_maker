@@ -108,9 +108,12 @@ class DesktopTests(unittest.TestCase):
                 QTest.mouseClick(window.plane_buttons[plane], Qt.MouseButton.LeftButton)
                 QTest.qWait(30)
                 image = view.capture_image()
+                # Overlay coordinates are logical Qt pixels; framebuffer pixels
+                # scale with the Windows display DPI (e.g. 200%).
+                display_scale = image.width() / view.width()
                 pixels = [(x, y) for x in range(0, image.width(), 3)
-                          for y in range(0, image.height() - 30, 3)
-                          if not (x < 110 and y < 100)
+                          for y in range(0, image.height() - int(30*display_scale), 3)
+                          if not (x < 110*display_scale and y < 100*display_scale)
                           and (c := image.pixelColor(x, y)).green() > c.red() * 1.4
                           and c.green() > c.blue() * 1.05]
                 self.assertTrue(pixels)

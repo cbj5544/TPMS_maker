@@ -7,6 +7,7 @@ from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLShader, QOpenGLShaderProgram
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .viewer import MeshViewer as RasterViewer
+from .appearance import DEFAULT_MODEL_COLOR, model_color
 
 VERTEX = """#version 120
 attribute vec3 position;
@@ -28,13 +29,14 @@ FRAGMENT = """#version 120
 uniform float clipEnabled;
 uniform float clipHeight;
 uniform float showEdges;
+uniform vec3 modelColor;
 varying vec3 vNormal;
 varying vec3 vBarycentric;
 varying float vHeight;
 void main() {
     if (clipEnabled > 0.5 && vHeight > clipHeight) discard;
     float light = 0.38 + 0.62 * abs(dot(normalize(vNormal), normalize(vec3(-0.35, -0.45, 0.82))));
-    vec3 color = vec3(0.412, 0.878, 0.761) * light;
+    vec3 color = modelColor * light;
     if (showEdges > 0.5) {
         vec3 edge = smoothstep(vec3(0.0), fwidth(vBarycentric) * 1.0, vBarycentric);
         color = mix(vec3(0.137, 0.314, 0.353), color, min(min(edge.x, edge.y), edge.z));
@@ -77,6 +79,7 @@ class MeshViewer(QOpenGLWidget):
         self.yaw, self.pitch, self.zoom = -0.7, 0.55, 1.45
         self.pan = np.array([0., 0.])
         self.edges = False
+        self.model_color = DEFAULT_MODEL_COLOR
         self.clip = None
         self.bounds = None
         self._last_position = None
@@ -102,7 +105,7 @@ class MeshViewer(QOpenGLWidget):
         if not self._program.link():
             self._error = self._program.log()
             return
-        self._uniforms = {name: self._program.uniformLocation(name) for name in ("mvp", "rotation", "clipEnabled", "clipHeight", "showEdges")}
+        self._uniforms = {name: self._program.uniformLocation(name) for name in ("mvp", "rotation", "clipEnabled", "clipHeight", "showEdges", "modelColor")}
         self._buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
         if not self._buffer.create():
             self._error = "Could not create the graphics memory buffer."
@@ -120,6 +123,10 @@ class MeshViewer(QOpenGLWidget):
     def request_render(self):
         # Qt coalesces mouse events; no stale CPU render jobs are queued.
         self.update()
+
+    def set_model_color(self, value):
+        self.model_color = model_color(value).name()
+        self.request_render()
 
     def paintGL(self):
         painter = QPainter(self)
@@ -162,6 +169,8 @@ class MeshViewer(QOpenGLWidget):
             gl.glUniform1f(self._uniforms["clipEnabled"], float(self.clip is not None))
             gl.glUniform1f(self._uniforms["clipHeight"], float(self.bounds[0, 2] + np.ptp(self.bounds[:, 2]) * (self.clip or 0)))
             gl.glUniform1f(self._uniforms["showEdges"], float(self.edges))
+            color = model_color(self.model_color)
+            gl.glUniform3f(self._uniforms["modelColor"], color.redF(), color.greenF(), color.blueF())
             for index in range(3):
                 self._program.enableAttributeArray(index)
                 self._program.setAttributeBuffer(index, 0x1406, index * 12, 3, 36)  # FLOAT

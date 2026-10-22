@@ -8,6 +8,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
+from .appearance import DEFAULT_MODEL_COLOR, model_color
 
 
 def clip_triangles(triangles, height):
@@ -39,10 +40,11 @@ class RenderSignals(QObject):
 
 
 class Render(QRunnable):
-    def __init__(self, triangles, width, height, yaw, pitch, zoom, pan, edges, clip, serial):
+    def __init__(self, triangles, width, height, yaw, pitch, zoom, pan, edges, clip, serial, color=DEFAULT_MODEL_COLOR):
         super().__init__()
         self.values = triangles, width, height, yaw, pitch, zoom, pan, edges, clip, serial
         self.signals = RenderSignals()
+        self.model_color = model_color(color)
 
     def run(self):
         triangles, width, height, yaw, pitch, zoom, pan, edges, clip, serial = self.values
@@ -72,7 +74,8 @@ class Render(QRunnable):
                 light = np.array([-0.35, -0.45, 0.82])
                 light /= np.linalg.norm(light)
                 intensity = 0.38 + 0.62 * np.abs(normal @ light)
-                colors = np.clip(np.array([105, 224, 194])[None, :] * intensity[:, None], 0, 255).astype(int)
+                base_color = np.array(self.model_color.getRgb()[:3])
+                colors = np.clip(base_color[None, :] * intensity[:, None], 0, 255).astype(int)
                 depth = projected[:, :, 2].mean(axis=1)
                 xy = projected[:, :, :2] * scale
                 xy += np.array([width / 2 + pan[0], height / 2 + pan[1]])
@@ -114,6 +117,7 @@ class MeshViewer(QWidget):
         self.zoom = 1.45
         self.pan = np.array([0., 0.])
         self.edges = False
+        self.model_color = DEFAULT_MODEL_COLOR
         self.clip = None
         self.image = None
         self.pool = QThreadPool(self)
@@ -129,6 +133,10 @@ class MeshViewer(QWidget):
 
     def set_options(self, edges=False, clip=None):
         self.edges, self.clip = edges, clip
+        self.request_render()
+
+    def set_model_color(self, value):
+        self.model_color = model_color(value).name()
         self.request_render()
 
     def reset_view(self):
@@ -153,7 +161,7 @@ class MeshViewer(QWidget):
         if self.width() < 2 or self.height() < 2:
             return
         self._rendering = True
-        self._task = Render(self.triangles, self.width(), self.height(), self.yaw, self.pitch, self.zoom, self.pan.copy(), self.edges, self.clip, self._serial)
+        self._task = Render(self.triangles, self.width(), self.height(), self.yaw, self.pitch, self.zoom, self.pan.copy(), self.edges, self.clip, self._serial, self.model_color)
         self._task.signals.done.connect(self._done)
         self.pool.start(self._task)
 
